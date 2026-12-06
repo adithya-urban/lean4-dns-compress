@@ -534,11 +534,163 @@ theorem pointer_expand
           (some (off + sumLens ls + 2)) s e' hdec (by rw [sumLens_reverse]) hwire
         simpa [Nat.add_assoc] using hshift
 
+inductive DecodesAt (buf : ByteArray) : Nat → Nat → DomainName → Nat → Prop where
+  | root (start p : Nat) :
+      byteAt buf p = some 0 →
+      DecodesAt buf start p [] (p + 1)
+  | label (start p : Nat) (b : UInt8) (l : Label) (rest : DomainName) (endOff : Nat) :
+      byteAt buf p = some b →
+      0 < b.toNat → b.toNat < 64 →
+      readBytes buf (p + 1) b.toNat = some l →
+      DecodesAt buf start (p + 1 + b.toNat) rest endOff →
+      wireLen (l :: rest) ≤ 255 →
+      DecodesAt buf start p (l :: rest) endOff
+  | ptr (start p : Nat) (b1 b2 : UInt8) (t : Nat) (n : DomainName) (e' : Nat) :
+      byteAt buf p = some b1 →
+      byteAt buf (p + 1) = some b2 →
+      b1.toNat ≥ 192 →
+      t = (b1.toNat - 192) * 256 + b2.toNat →
+      t < start →
+      DecodesAt buf t t n e' →
+      DecodesAt buf start p n (p + 2)
+
+def Decodes (buf : ByteArray) (off : Nat) (n : DomainName) (endOff : Nat) : Prop :=
+  DecodesAt buf off off n endOff
+
+private theorem go_to_DecodesAt (buf : ByteArray) (start p total : Nat) (acc : List Label)
+    (eo : Option Nat) (n : DomainName) (e : Nat)
+    (htot : total = sumLens acc)
+    (hacc : ∀ l ∈ acc, LabelOk l)
+    (hbound : total + 1 ≤ 255)
+    (hgo : go buf start p total acc eo = some (n, e)) :
+    ∃ tail e0, n = acc.reverse ++ tail ∧ e = eo.getD e0 ∧ DecodesAt buf start p tail e0 := by
+  have hval : Valid n := go_valid buf start p total acc eo n e htot hacc hbound hgo
+  fun_induction go buf start p total acc eo with
+  | case1 => contradiction
+  | case2 start' p' total' acc' eo' b hb v hv0 =>
+    simp only [Option.some.injEq, Prod.mk.injEq] at hgo
+    rcases hgo with ⟨rfl, rfl⟩
+    have hb0 : b = 0 := UInt8.toNat_inj.mp hv0
+    subst hb0
+    exact ⟨[], p' + 1, by simp, rfl, DecodesAt.root start' p' hb⟩
+  | case3 => contradiction
+  | case4 => contradiction
+  | case5 start' p' total' acc' eo' b hb v hv0 hv64 hgt l hread ih =>
+    have hlen : l.length = b.toNat := readBytes_length buf (p' + 1) b.toNat l hread
+    have hlab : LabelOk l := ⟨by omega, by omega⟩
+    have hacc' : ∀ x ∈ l :: acc', LabelOk x := by
+      intro x hx
+      cases hx with
+      | head => exact hlab
+      | tail _ hmem => exact hacc x hmem
+    have hih := ih (by simp [sumLens, htot, hlen]; omega) hacc' (by omega) hgo
+    rcases hih with ⟨rest, e0, hn, he, hdec⟩
+    refine ⟨l :: rest, e0, ?_, he, ?_⟩
+    · simpa [List.append_assoc] using hn
+    · have hwire : wireLen (l :: rest) ≤ 255 := by
+        have hvn : wireLen n ≤ 255 := hval.2
+        rw [hn] at hvn
+        unfold wireLen at hvn ⊢
+        rw [sumLens_append, sumLens_reverse] at hvn
+        simp only [sumLens, List.map_cons, List.sum_cons] at hvn ⊢
+        omega
+      exact DecodesAt.label start' p' b l rest e0 hb (by omega) hv64 hread hdec hwire
+  | case6 => contradiction
+  | case7 start' p' total' acc' eo' b hb v hv0 hv64 hv192 b2 hb2 t ht ih =>
+    have hih := ih htot hacc hbound hgo
+    rcases hih with ⟨tail, e', hn, he, hdec⟩
+    refine ⟨tail, p' + 2, hn, ?_, DecodesAt.ptr start' p' b b2 t tail e' hb hb2 hv192 rfl ht hdec⟩
+    simpa using he
+  | case8 => contradiction
+  | case9 => contradiction
+
+private theorem decodesAt_to_go (buf : ByteArray) (start p : Nat) (tail : DomainName) (e0 : Nat)
+    (hdec : DecodesAt buf start p tail e0) :
+    ∀ (total : Nat) (acc : List Label) (eo : Option Nat),
+      total = sumLens acc →
+      total + wireLen tail ≤ 255 →
+      go buf start p total acc eo = some (acc.reverse ++ tail, eo.getD e0) := by
+  induction hdec with
+  | root start' p' hb =>
+    intro total acc eo _ _
+    unfold go
+    split
+    · rename_i hnone
+      rw [hb] at hnone
+      contradiction
+    · rename_i b' hb'
+      rw [hb] at hb'
+      cases hb'
+      simp
+  | label start' p' b l rest endOff hb hb_pos hb64 hread hrest hwire ih =>
+    intro total acc eo htot hbound
+    have hlen : l.length = b.toNat := readBytes_length buf (p' + 1) b.toNat l hread
+    have hwire_rest : 1 ≤ wireLen rest := by unfold wireLen; omega
+    have hwire_cons : wireLen (l :: rest) = 1 + l.length + wireLen rest := by
+      unfold wireLen sumLens
+      simp
+      omega
+    have hv0 : ¬b.toNat = 0 := by omega
+    have hgt : ¬total + 1 + b.toNat + 1 > 255 := by omega
+    unfold go
+    split
+    · rename_i hnone
+      rw [hb] at hnone
+      contradiction
+    · rename_i b' hb'
+      rw [hb] at hb'
+      cases hb'
+      simp only [hv0, hb64, hgt, hread, ↓reduceIte]
+      have hrec := ih (total + 1 + b.toNat) (l :: acc) eo
+        (by simp [sumLens, htot, hlen]; omega) (by omega)
+      simpa [List.append_assoc] using hrec
+  | ptr start' p' b1 b2 t n e' hb1 hb2 hb1_ge ht ht_lt hsub ih =>
+    intro total acc eo htot hbound
+    have hv0 : ¬b1.toNat = 0 := by omega
+    have hv64 : ¬b1.toNat < 64 := by omega
+    unfold go
+    split
+    · rename_i hnone
+      rw [hb1] at hnone
+      contradiction
+    · rename_i b' hb'
+      rw [hb1] at hb'
+      cases hb'
+      simp only [hv0, hv64, hb1_ge, hb2, ↓reduceIte]
+      rw [← ht]
+      simp only [ht_lt, ↓reduceIte]
+      have hrec := ih total acc (some (eo.getD (p' + 2))) htot hbound
+      simpa using hrec
+
+private theorem decodesAt_wireLen_le (buf : ByteArray) (start p : Nat) (n : DomainName) (endOff : Nat)
+    (hdec : DecodesAt buf start p n endOff) : wireLen n ≤ 255 := by
+  induction hdec with
+  | root => decide
+  | label _ _ _ _ _ _ _ _ _ _ _ hwire _ => exact hwire
+  | ptr _ _ _ _ _ _ _ _ _ _ _ _ _ ih => exact ih
+
+theorem decodeName_iff_Decodes (buf : ByteArray) (off : Nat) (n : DomainName) (endOff : Nat) :
+    decodeName buf off = some (n, endOff) ↔ Decodes buf off n endOff := by
+  constructor
+  · intro h
+    have hres := go_to_DecodesAt buf off off 0 [] none n endOff rfl (fun _ hl => nomatch hl) (by omega) h
+    rcases hres with ⟨tail, e0, hn, he, hdec⟩
+    simp only [List.reverse_nil, List.nil_append] at hn
+    simp only [Option.getD_none] at he
+    subst hn
+    subst he
+    exact hdec
+  · intro h
+    have hwire : wireLen n ≤ 255 := decodesAt_wireLen_le buf off off n endOff h
+    have hgo := decodesAt_to_go buf off off n endOff h 0 [] none rfl (by omega)
+    simpa [decodeName] using hgo
+
 #print axioms byteAt_lt
 #print axioms decode_oob
 #print axioms decode_valid
 #print axioms decode_end_le
 #print axioms roundtrip
 #print axioms pointer_expand
+#print axioms decodeName_iff_Decodes
 
 end DnsCompress

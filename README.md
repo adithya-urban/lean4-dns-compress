@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/adithya-urban/lean4-dns-compress/actions/workflows/ci.yml/badge.svg)](https://github.com/adithya-urban/lean4-dns-compress/actions/workflows/ci.yml)
 
-`lean4-dns-compress` is a small DNS domain-name wire codec written in core Lean 4 (no external Lean packages). The verified core (`DnsCompress.Name`, `DnsCompress.Codec`, `DnsCompress.Proofs`) proves termination, index/out-of-bounds offset safety (`byteAt_lt`, `decode_oob`), output validity, uncompressed round trip, and pointer expansion using only the standard axioms (`propext`, `Classical.choice`, `Quot.sound`), paired with an unverified presentation-text codec, message owner-name walker, CLI, and differential tests against `dnspython`.
+`lean4-dns-compress` is a small DNS domain-name wire codec written in core Lean 4 (no external Lean packages). The verified core (`DnsCompress.Name`, `DnsCompress.Codec`, `DnsCompress.Proofs`) proves termination, index/out-of-bounds offset safety (`byteAt_lt`, `decode_oob`), output validity, uncompressed round trip, pointer expansion, and exact decoder soundness and completeness (`decodeName_iff_Decodes` against `Decodes`) using only the standard axioms (`propext`, `Classical.choice`, `Quot.sound`), paired with an unverified presentation-text codec, message owner-name walker, CLI, and differential tests against `dnspython`.
 
 ## Install and usage
 
@@ -40,7 +40,7 @@ an www.example.com. 1 1
 | Bytes-consumed bound (`e ≤ buf.size` only) | Proved | `DnsCompress/Proofs.lean` (`decode_end_le`) |
 | Uncompressed round trip (for `Valid` names) | Proved | `DnsCompress/Proofs.lean` (`roundtrip`) |
 | Pointer expansion (single label-run + pointer step) | Proved | `DnsCompress/Proofs.lean` (`pointer_expand`) |
-| Rejection of reserved types (`0x40..0xBF`), forward/same-run pointers (`t ≥ start`), truncation, and over-255 input | **Tested, not proved** | `Tests.lean`, `tests/diff_name.py` |
+| Exact decoder soundness and completeness (`↔ Decodes`, covering reserved types `0x40..0xBF`, `t < start`, truncation, and `wireLen ≤ 255`) | Proved | `DnsCompress/Proofs.lean` (`DecodesAt`, `Decodes`, `decodeName_iff_Decodes`) |
 | Text format (`toText` / `ofText?`) | Tested, not proved | `Tests.lean`, `tests/diff_name.py` |
 | Message owner-name walker | Tested, not proved | `Tests.lean`, `tests/diff_message.py` |
 
