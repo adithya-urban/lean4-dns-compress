@@ -1,5 +1,6 @@
 import random
 import sys
+import time
 import dns.message
 import dns.name
 import dns.rrset
@@ -156,7 +157,31 @@ def main() -> int:
 
     print(f"Messages tested: {len(msgs)}, total entries: {total_rrs}")
     print(f"UNEXPECTED disagreements: {unexpected}")
-    return 1 if unexpected else 0
+    if unexpected:
+        return 1
+
+    # Performance regression check: ~65 KB valid message with 5,401 RRs sharing a 255-byte name
+    long_name = dns.name.Name([b"a" * 63, b"b" * 63, b"c" * 63, b"d" * 61, b""])
+    hdr = bytes([0x12, 0x34, 0x81, 0x80, 0x00, 0x00, 0x15, 0x19, 0x00, 0x00, 0x00, 0x00])
+    rrs = bytearray()
+    for i in range(5401):
+        owner = long_name.to_wire() if i == 0 else bytes([0xC0, 0x0C])
+        rtype = 65280 + (i % 250)
+        rclass = 65280 + (i // 250)
+        rrs.extend(owner + rtype.to_bytes(2, "big") + rclass.to_bytes(2, "big") + bytes([0, 0, 0, 60, 0, 0]))
+    perf_wire = hdr + bytes(rrs)
+    perf_msg = dns.message.from_wire(perf_wire)
+    t0 = time.perf_counter()
+    perf_blocks = parse_cli_blocks(run_cli_stdin(["names", "--stdin"], to_hex(perf_wire) + "\n"))
+    elapsed = time.perf_counter() - t0
+    if len(perf_blocks) != 1 or perf_blocks[0] != expected_entries(perf_msg):
+        print("UNEXPECTED: 65 KB performance regression message mismatch")
+        return 1
+    if elapsed >= 5.0:
+        print(f"UNEXPECTED: 65 KB message took {elapsed:.3f}s (>= 5.0s limit)")
+        return 1
+    print(f"65 KB regression ({len(perf_wire)} B, 5401 RRs): {elapsed:.3f}s (< 5.0s)")
+    return 0
 
 
 if __name__ == "__main__":

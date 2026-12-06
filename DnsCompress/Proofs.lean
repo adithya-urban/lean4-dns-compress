@@ -7,7 +7,7 @@ theorem byteAt_lt (buf : ByteArray) (i : Nat) (b : UInt8) :
     byteAt buf i = some b → i < buf.size := by
   intro h
   unfold byteAt at h
-  rw [Array.getElem?_eq_some_iff] at h
+  rw [getElem?_eq_some_iff] at h
   exact h.1
 
 theorem decode_oob (buf : ByteArray) (off : Nat) :
@@ -17,8 +17,8 @@ theorem decode_oob (buf : ByteArray) (off : Nat) :
   unfold go
   have hnone : byteAt buf off = none := by
     unfold byteAt
-    rw [Array.getElem?_eq_none_iff]
-    exact h
+    rw [getElem?_eq_none_iff]
+    omega
   split
   · rfl
   · rename_i b hb
@@ -132,7 +132,12 @@ theorem decode_end_le (buf : ByteArray) (off : Nat) (n : DomainName) (e : Nat) :
 private theorem byteAt_list (xs : List UInt8) (i : Nat) :
     byteAt ⟨xs.toArray⟩ i = xs[i]? := by
   unfold byteAt
-  exact List.getElem?_toArray
+  by_cases h : i < xs.length
+  · have h' : i < (ByteArray.mk xs.toArray).size := by simpa [ByteArray.size] using h
+    rw [getElem?_pos (ByteArray.mk xs.toArray) i h', getElem?_pos xs i h]
+    rfl
+  · have h' : ¬ i < (ByteArray.mk xs.toArray).size := by simpa [ByteArray.size] using h
+    rw [getElem?_neg (ByteArray.mk xs.toArray) i h', getElem?_neg xs i h]
 
 private theorem uint8_ofNat_toNat (k : Nat) (hk : k < 256) :
     (UInt8.ofNat k).toNat = k := by

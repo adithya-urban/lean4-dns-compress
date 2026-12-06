@@ -6,7 +6,7 @@ def encodeLabel (l : Label) : List UInt8 := UInt8.ofNat l.length :: l
 
 def encodeName (n : DomainName) : List UInt8 := n.flatMap encodeLabel ++ [0]
 
-def byteAt (buf : ByteArray) (i : Nat) : Option UInt8 := buf.data[i]?
+def byteAt (buf : ByteArray) (i : Nat) : Option UInt8 := buf[i]?
 
 def readBytes (buf : ByteArray) (p : Nat) : Nat → Option (List UInt8)
   | 0 => some []
@@ -41,7 +41,7 @@ termination_by (start, buf.size - p)
 decreasing_by
   · have hp : p < buf.size := by
       unfold byteAt at _h
-      rw [Array.getElem?_eq_some_iff] at _h
+      rw [getElem?_eq_some_iff] at _h
       exact _h.1
     exact Prod.Lex.right _ (by omega)
   · exact Prod.Lex.left _ _ (by assumption)
