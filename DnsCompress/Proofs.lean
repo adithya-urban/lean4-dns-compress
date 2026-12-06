@@ -235,10 +235,305 @@ theorem roundtrip (n : DomainName) (h : Valid n) (pre suf : List UInt8) :
   unfold decodeName
   simpa using go_encode n pre.length pre suf [] 0 h.1 rfl (by simpa using h.2)
 
+private theorem sumLens_append (a b : DomainName) :
+    sumLens (a ++ b) = sumLens a + sumLens b := by
+  unfold sumLens
+  rw [List.map_append, List.sum_append]
+
+private theorem go_endOff_some (buf : ByteArray) (start p total : Nat) (acc : List Label)
+    (eo : Option Nat) (x : Nat) (n : DomainName) (e : Nat)
+    (heo : eo = some x)
+    (hgo : go buf start p total acc eo = some (n, e)) : e = x := by
+  fun_induction go buf start p total acc eo with
+  | case1 => contradiction
+  | case2 start p total acc eo b hb v hv0 =>
+    subst heo
+    simp only [Option.some.injEq, Prod.mk.injEq, Option.getD_some] at hgo
+    exact hgo.2.symm
+  | case3 => contradiction
+  | case4 => contradiction
+  | case5 start p total acc eo b hb v hv0 hv64 hgt l hread ih =>
+    exact ih heo hgo
+  | case6 => contradiction
+  | case7 start p total acc eo b hb v hv0 hv64 hv192 b2 hb2 t ht ih =>
+    apply ih _ hgo
+    subst heo
+    rfl
+  | case8 => contradiction
+  | case9 => contradiction
+
+private theorem go_shift_gen (buf : ByteArray) (start p t0 : Nat) (acc0 : List Label)
+    (eo0 : Option Nat) (n0 : DomainName) (e0 : Nat)
+    (ht0 : t0 = sumLens acc0)
+    (hgo : go buf start p t0 acc0 eo0 = some (n0, e0)) :
+    ∃ tail, n0 = acc0.reverse ++ tail ∧
+      ∀ (t1 : Nat) (acc1 : List Label) (eo1 : Option Nat),
+        t1 = sumLens acc1 →
+        t1 + sumLens tail + 1 ≤ 255 →
+        (eo0 = none ∨ eo1.isSome = true) →
+        go buf start p t1 acc1 eo1 = some (acc1.reverse ++ tail, eo1.getD e0) := by
+  fun_induction go buf start p t0 acc0 eo0 with
+  | case1 => contradiction
+  | case2 start' p' t0' acc0' eo0' b hb v hv0 =>
+    simp only [Option.some.injEq, Prod.mk.injEq] at hgo
+    rcases hgo with ⟨rfl, rfl⟩
+    refine ⟨[], by simp, ?_⟩
+    intro t1 acc1 eo1 _ _ heo
+    have hv0' : b.toNat = 0 := hv0
+    unfold go
+    split
+    · rename_i hnone
+      rw [hb] at hnone
+      contradiction
+    · rename_i b' hb'
+      rw [hb] at hb'
+      cases hb'
+      simp only [hv0', ↓reduceIte, List.append_nil, Option.some.injEq, Prod.mk.injEq, true_and]
+      rcases heo with rfl | his
+      · rfl
+      · cases eo1 with
+        | none => contradiction
+        | some y => rfl
+  | case3 => contradiction
+  | case4 => contradiction
+  | case5 start' p' t0' acc0' eo0' b hb v hv0 hv64 hgt l hread ih =>
+    have hlen : l.length = b.toNat := readBytes_length buf (p' + 1) b.toNat l hread
+    have hih := ih (by simp [sumLens, ht0, hlen]; omega) hgo
+    rcases hih with ⟨tail', hn0, hstep⟩
+    refine ⟨l :: tail', ?_, ?_⟩
+    · simp [hn0]
+    · intro t1 acc1 eo1 ht1 hbound heo
+      have hsum_tail : sumLens (l :: tail') = 1 + b.toNat + sumLens tail' := by
+        simp [sumLens, hlen]
+      have hv0' : ¬b.toNat = 0 := hv0
+      have hv64' : b.toNat < 64 := hv64
+      have hgt1 : ¬t1 + 1 + b.toNat + 1 > 255 := by omega
+      have hread' : readBytes buf (p' + 1) b.toNat = some l := hread
+      unfold go
+      split
+      · rename_i hnone
+        rw [hb] at hnone
+        contradiction
+      · rename_i b' hb'
+        rw [hb] at hb'
+        cases hb'
+        simp only [hv0', hv64', hgt1, hread', ↓reduceIte]
+        have hrec := hstep (t1 + 1 + b.toNat) (l :: acc1) eo1
+          (by simp [sumLens, ht1, hlen]; omega) (by omega) heo
+        dsimp only [v] at hrec
+        simpa [List.append_assoc] using hrec
+  | case6 => contradiction
+  | case7 start' p' t0' acc0' eo0' b hb v hv0 hv64 hv192 b2 hb2 t ht ih =>
+    have hih := ih ht0 hgo
+    rcases hih with ⟨tail, hn0, hstep⟩
+    have he0 : e0 = eo0'.getD (p' + 2) :=
+      go_endOff_some buf _ _ _ _ (some (eo0'.getD (p' + 2))) _ _ _ rfl hgo
+    refine ⟨tail, hn0, ?_⟩
+    intro t1 acc1 eo1 ht1 hbound heo
+    have hv0' : ¬b.toNat = 0 := hv0
+    have hv64' : ¬b.toNat < 64 := hv64
+    have hv192' : b.toNat ≥ 192 := hv192
+    have ht' : (b.toNat - 192) * 256 + b2.toNat < start' := ht
+    unfold go
+    split
+    · rename_i hnone
+      rw [hb] at hnone
+      contradiction
+    · rename_i b' hb'
+      rw [hb] at hb'
+      cases hb'
+      simp only [hv0', hv64', hv192', hb2, ht', ↓reduceIte]
+      have hrec := hstep t1 acc1 (some (eo1.getD (p' + 2))) ht1 hbound (Or.inr rfl)
+      rw [hrec]
+      simp only [Option.getD_some, Option.some.injEq, Prod.mk.injEq, true_and]
+      rcases heo with rfl | his
+      · rw [he0]
+        rfl
+      · cases eo1 with
+        | none => contradiction
+        | some y => rfl
+  | case8 => contradiction
+  | case9 => contradiction
+
+private theorem go_shift (buf : ByteArray) (start p total : Nat) (acc : List Label)
+    (endOff : Option Nat) (s : DomainName) (e : Nat)
+    (h0 : go buf start p 0 [] none = some (s, e))
+    (htot : total = sumLens acc)
+    (hbound : total + sumLens s + 1 ≤ 255) :
+    go buf start p total acc endOff = some (acc.reverse ++ s, endOff.getD e) := by
+  have hgen := go_shift_gen buf start p 0 [] none s e rfl h0
+  rcases hgen with ⟨tail, hs, hstep⟩
+  simp only [List.reverse_nil, List.nil_append] at hs
+  subst hs
+  exact hstep total acc endOff htot hbound (Or.inl rfl)
+
+private theorem readBytes_split (buf : ByteArray) (p : Nat) (a b : List UInt8) :
+    readBytes buf p (a.length + b.length) = some (a ++ b) →
+    readBytes buf p a.length = some a ∧ readBytes buf (p + a.length) b.length = some b := by
+  induction a generalizing p with
+  | nil =>
+    intro h
+    simpa [readBytes] using h
+  | cons x xs ih =>
+    intro h
+    simp only [List.length_cons, Nat.succ_add, readBytes, bind, Option.bind] at h
+    cases hb : byteAt buf p with
+    | none => simp [hb] at h
+    | some x' =>
+      simp only [hb] at h
+      cases hr : readBytes buf (p + 1) (xs.length + b.length) with
+      | none => simp [hr] at h
+      | some rest =>
+        simp only [hr, pure, Option.some.injEq, List.cons_append, List.cons.injEq] at h
+        rcases h with ⟨rfl, rfl⟩
+        have hih := ih (p + 1) hr
+        refine ⟨?_, ?_⟩
+        · simp [readBytes, hb, hih.1]
+        · simpa [Nat.add_assoc, Nat.add_comm 1 xs.length] using hih.2
+
+private theorem flatMap_encodeLabel_length (ls : DomainName) :
+    (ls.flatMap encodeLabel).length = sumLens ls := by
+  induction ls with
+  | nil => simp [sumLens]
+  | cons l rest ih =>
+    simp [encodeLabel, sumLens, ih]
+    omega
+
+private theorem go_labels (buf : ByteArray) (start p total : Nat) (acc ls : DomainName)
+    (hls : ∀ l ∈ ls, LabelOk l)
+    (htot : total = sumLens acc)
+    (hbound : total + sumLens ls + 1 ≤ 255)
+    (hread : readBytes buf p (sumLens ls) = some (ls.flatMap encodeLabel)) :
+    go buf start p total acc none =
+      go buf start (p + sumLens ls) (total + sumLens ls) (ls.reverse ++ acc) none := by
+  induction ls generalizing p total acc with
+  | nil =>
+    simp [sumLens]
+  | cons l rest ih =>
+    have hlab : LabelOk l := hls l List.mem_cons_self
+    rcases hlab with ⟨hl_pos, hl_le⟩
+    have hrest : ∀ x ∈ rest, LabelOk x := fun x hx => hls x (List.mem_cons_of_mem l hx)
+    have hv : (UInt8.ofNat l.length).toNat = l.length :=
+      uint8_ofNat_toNat l.length (by omega)
+    have hsum_cons : sumLens (l :: rest) = 1 + l.length + sumLens rest := by
+      simp [sumLens]
+    have hlen_l : (encodeLabel l).length = 1 + l.length := by
+      simp [encodeLabel]
+      omega
+    have hlen_rest : (rest.flatMap encodeLabel).length = sumLens rest :=
+      flatMap_encodeLabel_length rest
+    rw [hsum_cons, List.flatMap_cons] at hread
+    have hread' : readBytes buf p ((encodeLabel l).length + (rest.flatMap encodeLabel).length) =
+        some (encodeLabel l ++ rest.flatMap encodeLabel) := by
+      rw [hlen_l, hlen_rest]
+      exact hread
+    have ⟨hhead, htail⟩ := readBytes_split buf p (encodeLabel l) (rest.flatMap encodeLabel) hread'
+    rw [hlen_l, Nat.add_comm 1 l.length] at hhead
+    simp only [encodeLabel, readBytes, bind, Option.bind] at hhead
+    cases hb : byteAt buf p with
+    | none => simp [hb] at hhead
+    | some b0 =>
+      simp only [hb] at hhead
+      cases hr : readBytes buf (p + 1) l.length with
+      | none => simp [hr] at hhead
+      | some l0 =>
+        simp only [hr, pure, Option.some.injEq, List.cons.injEq] at hhead
+        rcases hhead with ⟨hb0, hl0⟩
+        subst hb0
+        rw [hl0] at hr
+        have hv0 : ¬l.length = 0 := by omega
+        have hv64 : l.length < 64 := by omega
+        have hgt : ¬total + 1 + l.length + 1 > 255 := by omega
+        have hgo_step : go buf start p total acc none =
+            go buf start (p + 1 + l.length) (total + 1 + l.length) (l :: acc) none := by
+          conv => lhs; unfold go
+          split
+          · rename_i hnone
+            rw [hb] at hnone
+            contradiction
+          · rename_i b' hb'
+            rw [hb] at hb'
+            cases hb'
+            simp only [hv, hv0, hv64, hgt, hr, ↓reduceIte]
+        rw [hgo_step]
+        have htail' : readBytes buf (p + 1 + l.length) (sumLens rest) =
+            some (rest.flatMap encodeLabel) := by
+          simpa [hlen_rest, hlen_l, Nat.add_assoc] using htail
+        have hstep := ih (p + 1 + l.length) (total + 1 + l.length) (l :: acc) hrest
+          (by simp [sumLens, htot]; omega) (by omega) htail'
+        rw [hstep]
+        simp only [hsum_cons, Nat.add_assoc, List.reverse_cons, List.append_assoc,
+          List.cons_append, List.nil_append]
+
+theorem pointer_expand
+    (buf : ByteArray) (off t : Nat) (ls s : DomainName) (e' : Nat) :
+    (∀ l ∈ ls, LabelOk l) →
+    t < off →
+    t < 16384 →
+    readBytes buf off (sumLens ls + 2) =
+      some (ls.flatMap encodeLabel ++ [UInt8.ofNat (192 + t / 256), UInt8.ofNat (t % 256)]) →
+    decodeName buf t = some (s, e') →
+    wireLen (ls ++ s) ≤ 255 →
+    decodeName buf off = some (ls ++ s, off + sumLens ls + 2) := by
+  intro hls ht_lt ht_14 hbytes hdec hlen
+  have hwire : sumLens ls + sumLens s + 1 ≤ 255 := by
+    unfold wireLen at hlen
+    rw [sumLens_append] at hlen
+    omega
+  have hlen_enc : (ls.flatMap encodeLabel).length = sumLens ls :=
+    flatMap_encodeLabel_length ls
+  have hbytes' : readBytes buf off
+      ((ls.flatMap encodeLabel).length + ([UInt8.ofNat (192 + t / 256), UInt8.ofNat (t % 256)]).length) =
+      some (ls.flatMap encodeLabel ++ [UInt8.ofNat (192 + t / 256), UInt8.ofNat (t % 256)]) := by
+    simpa [hlen_enc] using hbytes
+  have ⟨hls_bytes, hptr_bytes⟩ := readBytes_split buf off _ _ hbytes'
+  rw [hlen_enc] at hls_bytes hptr_bytes
+  unfold decodeName
+  rw [go_labels buf off off 0 [] ls hls rfl (by omega) hls_bytes]
+  simp only [Nat.zero_add, List.append_nil]
+  simp only [List.length_cons, List.length_nil, readBytes, bind, Option.bind] at hptr_bytes
+  cases hb1 : byteAt buf (off + sumLens ls) with
+  | none => simp [hb1] at hptr_bytes
+  | some b1 =>
+    simp only [hb1] at hptr_bytes
+    cases hb2 : byteAt buf (off + sumLens ls + 1) with
+    | none => simp [hb2] at hptr_bytes
+    | some b2 =>
+      simp only [hb2, pure, Option.some.injEq, List.cons.injEq] at hptr_bytes
+      rcases hptr_bytes with ⟨hb1_eq, hb2_eq, _⟩
+      subst hb1_eq
+      subst hb2_eq
+      have hv1 : (UInt8.ofNat (192 + t / 256)).toNat = 192 + t / 256 :=
+        uint8_ofNat_toNat (192 + t / 256) (by omega)
+      have hv2 : (UInt8.ofNat (t % 256)).toNat = t % 256 :=
+        uint8_ofNat_toNat (t % 256) (by omega)
+      unfold go
+      split
+      · rename_i hnone
+        rw [hb1] at hnone
+        contradiction
+      · rename_i b' hb'
+        rw [hb1] at hb'
+        cases hb'
+        have hv0 : ¬(UInt8.ofNat (192 + t / 256)).toNat = 0 := by omega
+        have hv64 : ¬(UInt8.ofNat (192 + t / 256)).toNat < 64 := by omega
+        have hv192 : (UInt8.ofNat (192 + t / 256)).toNat ≥ 192 := by omega
+        simp only [hv0, hv64, hv192, hb2, ↓reduceIte]
+        have ht_eq : ((UInt8.ofNat (192 + t / 256)).toNat - 192) * 256 +
+            (UInt8.ofNat (t % 256)).toNat = t := by
+          rw [hv1, hv2]
+          omega
+        rw [ht_eq]
+        simp only [ht_lt, ↓reduceIte]
+        have hshift := go_shift buf t t (sumLens ls) ls.reverse
+          (some (off + sumLens ls + 2)) s e' hdec (by rw [sumLens_reverse]) hwire
+        simpa [Nat.add_assoc] using hshift
+
 #print axioms byteAt_lt
 #print axioms decode_oob
 #print axioms decode_valid
 #print axioms decode_end_le
 #print axioms roundtrip
+#print axioms pointer_expand
 
 end DnsCompress
