@@ -1,8 +1,9 @@
 import random
+import subprocess
 import sys
 import dns.name
 
-from common import run_cli_stdin, to_hex
+from common import ROOT, find_binary, run_cli_stdin, to_hex
 
 
 def encode_label(label: bytes) -> bytes:
@@ -31,10 +32,16 @@ def rand_name(rng: random.Random, min_labels: int = 0, max_labels: int = 5) -> l
     return labels
 
 
-def make_cases(seed: int = 20260401) -> list[tuple[str, bytes, int, str, bool]]:
-    """Return list of (category, packet, offset, expected_line, is_policy)."""
+def make_cases(seed: int = 20260401) -> list[tuple[str, bytes, int, str, int | None, str]]:
+    """Return list of (category, packet, offset, expected_line, expected_consumed, mode).
+
+    mode is one of:
+      - "match": ours and dnspython must both match expected_line
+      - "policy_err": ours must be ERR (forward/same-run pointer rejected by t < start)
+      - "deep_chain": >16 hops; ours must match expected_line (OK), dnspython may return ERR
+    """
     rng = random.Random(seed)
-    cases: list[tuple[str, bytes, int, str, bool]] = []
+    cases: list[tuple[str, bytes, int, str, int | None, str]] = []
 
     # 1. valid uncompressed names (with random prefix and suffix)
     for _ in range(1000):
@@ -45,7 +52,7 @@ def make_cases(seed: int = 20260401) -> list[tuple[str, bytes, int, str, bool]]:
         pkt = pre + wire + suf
         off = len(pre)
         expected = f"OK {len(wire)} {dns.name.Name(labels + [b'']).to_text()}"
-        cases.append(("valid", pkt, off, expected, False))
+        cases.append(("valid", pkt, off, expected, len(wire), "match"))
 
     # 2. valid with a backward pointer to an earlier suffix
     for _ in range(1000):
@@ -61,17 +68,16 @@ def make_cases(seed: int = 20260401) -> list[tuple[str, bytes, int, str, bool]]:
         head = b"".join(encode_label(l) for l in prefix_labels) + encode_ptr(suf_off)
         pkt = pkt + head + rng.randbytes(rng.randint(0, 10))
         expected = f"OK {len(head)} {dns.name.Name(prefix_labels + suffix + [b'']).to_text()}"
-        cases.append(("backward_ptr", pkt, off, expected, False))
+        cases.append(("backward_ptr", pkt, off, expected, len(head), "match"))
 
-    # 3. chained pointers (2 or 3 hops strictly decreasing)
-    for _ in range(700):
-        depth = rng.randint(2, 4)
+    # 3a. chained pointers covering 1..16 hops (strictly decreasing, within dnspython's 16-hop cap)
+    def make_chained_case(cat: str, depth: int, mode: str) -> None:
         all_labels: list[bytes] = []
         buf = bytearray(rng.randbytes(rng.randint(0, 12)))
         cur_ptr_target = None
         last_len = 0
         for hop in range(depth):
-            seg = rand_name(rng, 1 if hop == 0 else 0, 2)
+            seg = rand_name(rng, 1 if hop == 0 else 0, 1 if depth > 10 else 2)
             while sum(1 + len(l) for l in seg + all_labels) + 1 > 255:
                 seg = seg[:-1] if seg else []
             all_labels = seg + all_labels
@@ -83,10 +89,34 @@ def make_cases(seed: int = 20260401) -> list[tuple[str, bytes, int, str, bool]]:
             buf.extend(chunk)
             cur_ptr_target = off
             last_len = len(chunk)
-            buf.extend(rng.randbytes(rng.randint(0, 8)))
+            buf.extend(rng.randbytes(rng.randint(0, 4)))
         assert cur_ptr_target is not None
         expected = f"OK {last_len} {dns.name.Name(all_labels + [b'']).to_text()}"
-        cases.append(("chained_ptr", bytes(buf), cur_ptr_target, expected, False))
+        cases.append((cat, bytes(buf), cur_ptr_target, expected, last_len, mode))
+
+    for i in range(480):
+        make_chained_case("chained_ptr", (i % 16) + 1, "match")
+
+    # 3b. deep chained pointers covering 17..40 hops (dnspython raises PointerChainTooLong; ours must be OK)
+    for i in range(480):
+        make_chained_case("deep_chained_ptr", (i % 24) + 17, "deep_chain")
+
+    # 3c. valid policy-boundary cases (t = start - 1; must be OK on both sides)
+    for i in range(200):
+        pre = rng.randbytes(rng.randint(0, 24))
+        t = len(pre)
+        start = t + 1
+        if i % 2 == 0:
+            prefix_labels = rand_name(rng, 1, 3)
+            head = b"".join(encode_label(l) for l in prefix_labels) + encode_ptr(t)
+            pkt = pre + b"\x00" + head + rng.randbytes(rng.randint(0, 8))
+            expected = f"OK {len(head)} {dns.name.Name(prefix_labels + [b'']).to_text()}"
+            cases.append(("policy_boundary", pkt, start, expected, len(head), "match"))
+        else:
+            # Bare pointer directly at start = t + 1 pointing to root at t = start - 1
+            pkt = pre + b"\x00" + encode_ptr(t) + rng.randbytes(rng.randint(0, 8))
+            expected = "OK 2 ."
+            cases.append(("policy_boundary", pkt, start, expected, 2, "match"))
 
     # 4. truncated (mid-label, missing terminator, or missing pointer 2nd byte)
     for _ in range(500):
@@ -100,7 +130,7 @@ def make_cases(seed: int = 20260401) -> list[tuple[str, bytes, int, str, bool]]:
         else:
             pkt = b"\x01a\xc0"
             off = 0
-        cases.append(("truncated", pkt, off, "ERR", False))
+        cases.append(("truncated", pkt, off, "ERR", None, "match"))
 
     # 5. out-of-range pointer (offset >= len(pkt) or target >= len(pkt))
     for _ in range(400):
@@ -110,7 +140,7 @@ def make_cases(seed: int = 20260401) -> list[tuple[str, bytes, int, str, bool]]:
         else:
             pkt = b"\x01a\x00" + encode_ptr(50)
             off = 3
-        cases.append(("oob_ptr", pkt, off, "ERR", False))
+        cases.append(("oob_ptr", pkt, off, "ERR", None, "match"))
 
     # 6. self or cyclic pointer
     for _ in range(400):
@@ -124,7 +154,7 @@ def make_cases(seed: int = 20260401) -> list[tuple[str, bytes, int, str, bool]]:
         else:
             pkt = b"\x01a" + encode_ptr(0)
             off = 0
-        cases.append(("cyclic_ptr", pkt, off, "ERR", False))
+        cases.append(("cyclic_ptr", pkt, off, "ERR", None, "match"))
 
     # 7. forward pointer and same-run pointer (policy)
     for _ in range(400):
@@ -142,13 +172,13 @@ def make_cases(seed: int = 20260401) -> list[tuple[str, bytes, int, str, bool]]:
             # followed by a pointer to offset 1 (which is >= start=0, < p=5).
             pkt = b"\x03\x01x\x00\xc0\x01"
             off = 0
-        cases.append(("policy", pkt, off, "ERR", True))
+        cases.append(("policy", pkt, off, "ERR", None, "policy_err"))
 
     # 8. reserved label types (0x40..0xBF)
     for _ in range(300):
         tag = rng.choice([0x40, 0x7F, 0x80, 0xBF])
         pkt = bytes([tag]) + b"\x01a\x00"
-        cases.append(("reserved_type", pkt, 0, "ERR", False))
+        cases.append(("reserved_type", pkt, 0, "ERR", None, "match"))
 
     # 9. over-long (> 255 wire bytes, direct or via pointer)
     for _ in range(300):
@@ -161,7 +191,7 @@ def make_cases(seed: int = 20260401) -> list[tuple[str, bytes, int, str, bool]]:
             base = b"".join(encode_label(b"a" * 63) for _ in range(3)) + encode_label(b"b" * 61) + b"\x00"
             off = len(base)
             pkt = base + encode_label(b"c") + encode_ptr(0)
-        cases.append(("overlong", pkt, off, "ERR", False))
+        cases.append(("overlong", pkt, off, "ERR", None, "match"))
 
     return cases
 
@@ -174,9 +204,91 @@ def dnspython_decode(pkt: bytes, off: int) -> str:
         return "ERR"
 
 
+def test_of_text(rng: random.Random) -> int:
+    """Differential test of Name.ofText? (`encode` CLI) against dns.name.from_text."""
+    samples: list[tuple[str, str]] = [
+        ("root", "."),
+        ("simple", "a."),
+        ("fqdn", "www.example.com."),
+        ("escaped_dot", r"a\.b.c."),
+        ("escaped_specials", r"\@\$\(\)\;\"\\\.."),
+        ("escaped_space", r"a\ b.example."),
+        ("dec_escapes", r"\000.\032.\127.\128.\255."),
+        ("max_255", ".".join(["a" * 63, "b" * 63, "c" * 63, "d" * 61]) + "."),
+        ("invalid_empty", ""),
+        ("invalid_dots", ".."),
+        ("invalid_empty_label", "a..b."),
+        ("invalid_leading_dot", ".a."),
+        ("invalid_dec_256", r"\256."),
+        ("invalid_dec_999", r"\999."),
+        ("invalid_dec_1digit", r"\0."),
+        ("invalid_dec_2digit", r"\00."),
+        ("invalid_dec_alpha", r"\0a."),
+        ("invalid_trailing_backslash", "a\\"),
+        ("invalid_label_64", "a" * 64 + "."),
+        ("invalid_over_255", ".".join(["a" * 63] * 4) + "."),
+        ("relative_single", "a"),
+        ("relative_fqdn", "www.example.com"),
+        ("relative_escaped_dot", r"a\."),
+        ("relative_multi", r"a\.b.c"),
+    ]
+    for _ in range(30):
+        labels = rand_name(rng, 1, 4)
+        samples.append(("random_valid", dns.name.Name(labels + [b""]).to_text()))
+    for _ in range(10):
+        raw_bytes = bytes(rng.randint(0, 255) for _ in range(rng.randint(1, 10)))
+        samples.append(("random_binary_label", dns.name.Name([raw_bytes, b""]).to_text()))
+
+    bin_cmd = find_binary()
+    unexpected = 0
+    cats: dict[str, int] = {}
+    for cat, text in samples:
+        cats[cat] = cats.get(cat, 0) + 1
+        proc = subprocess.run(
+            bin_cmd + ["encode", text],
+            capture_output=True,
+            text=True,
+            cwd=ROOT,
+            check=False,
+        )
+        ours = f"OK {proc.stdout.strip()}" if proc.returncode == 0 else "ERR"
+        try:
+            dns_wire = dns.name.from_text(text, origin=None).to_wire().hex()
+            dns_res = f"OK {dns_wire}"
+        except Exception:
+            dns_res = "ERR"
+
+        if cat.startswith("relative_"):
+            # Temporary pre-T4 check: dnspython rejects relative names; ours currently accepts them.
+            if dns_res != "ERR":
+                print(f"UNEXPECTED [ofText?/{cat}] {text!r}: dnspython did not reject relative name")
+                unexpected += 1
+        elif ours != dns_res:
+            print(f"UNEXPECTED [ofText?/{cat}] {text!r}: ours={ours!r}, dnspython={dns_res!r}")
+            unexpected += 1
+
+    print(f"ofText? cases: {len(samples)}, unexpected: {unexpected}")
+    return unexpected
+
+
+REQUIRED_MIN_COUNTS = {
+    "valid": 500,
+    "backward_ptr": 500,
+    "chained_ptr": 300,
+    "deep_chained_ptr": 200,
+    "policy_boundary": 100,
+    "truncated": 200,
+    "oob_ptr": 200,
+    "cyclic_ptr": 200,
+    "policy": 200,
+    "reserved_type": 200,
+    "overlong": 200,
+}
+
+
 def main() -> int:
     cases = make_cases()
-    stdin_lines = "\n".join(f"{off} {to_hex(pkt)}" for _, pkt, off, _, _ in cases) + "\n"
+    stdin_lines = "\n".join(f"{off} {to_hex(pkt)}" for _, pkt, off, _, _, _ in cases) + "\n"
     out_lines = run_cli_stdin(["decode", "--stdin"], stdin_lines).splitlines()
 
     if len(out_lines) != len(cases):
@@ -184,25 +296,60 @@ def main() -> int:
         return 1
 
     counts: dict[str, int] = {}
+    ok_count = 0
+    err_count = 0
+    nonzero_off_ok = 0
     unexpected = 0
-    for (cat, pkt, off, expected, is_policy), actual in zip(cases, out_lines):
+    for (cat, pkt, off, expected, exp_consumed, mode), actual in zip(cases, out_lines):
         counts[cat] = counts.get(cat, 0) + 1
         if actual != expected:
             print(f"UNEXPECTED [{cat}] off={off}: got {actual!r}, expected {expected!r}")
             unexpected += 1
             continue
 
+        if actual.startswith("OK "):
+            ok_count += 1
+            parts = actual.split(" ", 2)
+            assert len(parts) == 3, f"Malformed OK output: {actual!r}"
+            got_consumed = int(parts[1])
+            assert exp_consumed is not None and got_consumed == exp_consumed, (
+                f"[{cat}] off={off}: consumed={got_consumed}, expected={exp_consumed}"
+            )
+            if off > 0:
+                assert got_consumed != exp_consumed + off, (
+                    f"[{cat}] off={off}: consumed {got_consumed} looks like endOff instead of endOff - off"
+                )
+                nonzero_off_ok += 1
+        else:
+            err_count += 1
+
         dns_res = dnspython_decode(pkt, off)
-        if is_policy:
+        if mode == "policy_err":
             # Our policy rejects forward pointers and same-run pointers (ERR),
             # even when dnspython accepts them (OK).
             if actual != "ERR":
                 print(f"UNEXPECTED [policy] off={off}: expected ERR, got {actual!r}")
                 unexpected += 1
+        elif mode == "deep_chain":
+            # Chains > 16 hops exceed dnspython's PointerChainTooLong cap, so dnspython=ERR is allowed;
+            # ours must still decode to the expected OK result.
+            if not actual.startswith("OK ") or dns_res not in (expected, "ERR"):
+                print(f"UNEXPECTED [{cat}] off={off}: ours={actual!r}, dnspython={dns_res!r}")
+                unexpected += 1
         else:
             if actual != dns_res:
                 print(f"UNEXPECTED [{cat}] vs dnspython off={off}: ours={actual!r}, dnspython={dns_res!r}")
                 unexpected += 1
+
+    for req_cat, min_n in REQUIRED_MIN_COUNTS.items():
+        if counts.get(req_cat, 0) < min_n:
+            print(f"UNEXPECTED: category {req_cat!r} has {counts.get(req_cat, 0)} cases (< {min_n})")
+            unexpected += 1
+    if ok_count == 0 or err_count == 0 or nonzero_off_ok < 500:
+        print(f"UNEXPECTED coverage: ok={ok_count}, err={err_count}, nonzero_off_ok={nonzero_off_ok}")
+        unexpected += 1
+
+    unexpected += test_of_text(random.Random(20260403))
 
     print(f"Total cases: {len(cases)}")
     for cat, n in sorted(counts.items()):
