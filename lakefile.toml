@@ -1,0 +1,17 @@
+name = "dnscompress"
+version = "0.1.0"
+defaultTargets = ["dnscompress", "dnscompress-tests"]
+
+[leanOptions]
+autoImplicit = false
+
+[[lean_lib]]
+name = "DnsCompress"
+
+[[lean_exe]]
+name = "dnscompress"
+root = "Main"
+
+[[lean_exe]]
+name = "dnscompress-tests"
+root = "Tests"
