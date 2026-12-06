@@ -1,6 +1,6 @@
 name = "dnscompress"
 version = "0.1.0"
-defaultTargets = ["dnscompress", "dnscompress-tests"]
+defaultTargets = ["DnsCompress", "dnscompress", "dnscompress-tests"]
 
 [leanOptions]
 autoImplicit = false
