@@ -20,10 +20,12 @@ jobs:
             echo "Forbidden axiom or sorry detected in build output"
             exit 1
           fi
-          if grep -rnE "\b(sorry|native_decide|axiom|partial|unsafe|implemented_by)\b" DnsCompress/; then
+          if grep -rnE "\b(sorry|native_decide|axiom|partial|unsafe|implemented_by|extern|opaque)\b" DnsCompress/; then
             echo "Forbidden keyword detected in DnsCompress/"
             exit 1
           fi
+      - name: Recheck proofs with leanchecker
+        run: lake env leanchecker DnsCompress.Proofs
       - name: Run Lean unit tests
         run: lake exe dnscompress-tests
       - uses: actions/setup-python@v5

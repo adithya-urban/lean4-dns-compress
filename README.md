@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/adithya-urban/lean4-dns-compress/actions/workflows/ci.yml/badge.svg)](https://github.com/adithya-urban/lean4-dns-compress/actions/workflows/ci.yml)
 
-`lean4-dns-compress` is a small DNS domain-name wire codec written in core Lean 4 (no external Lean packages). The verified core (`DnsCompress.Name`, `DnsCompress.Codec`, `DnsCompress.Proofs`) proves termination, bounds safety, output validity, uncompressed round trip, and pointer expansion using only the standard axioms (`propext`, `Classical.choice`, `Quot.sound`), paired with an unverified presentation-text codec, message owner-name walker, CLI, and differential tests against `dnspython`.
+`lean4-dns-compress` is a small DNS domain-name wire codec written in core Lean 4 (no external Lean packages). The verified core (`DnsCompress.Name`, `DnsCompress.Codec`, `DnsCompress.Proofs`) proves termination, index/out-of-bounds offset safety (`byteAt_lt`, `decode_oob`), output validity, uncompressed round trip, and pointer expansion using only the standard axioms (`propext`, `Classical.choice`, `Quot.sound`), paired with an unverified presentation-text codec, message owner-name walker, CLI, and differential tests against `dnspython`.
 
 ## Install and usage
 
@@ -16,7 +16,7 @@ lake exe dnscompress-tests
 CLI examples:
 
 ```sh
-$ lake exe dnscompress encode www.example.com
+$ lake exe dnscompress encode www.example.com.
 03777777076578616d706c6503636f6d00
 
 $ lake exe dnscompress decode 0 03777777076578616d706c6503636f6d00
@@ -35,13 +35,14 @@ an www.example.com. 1 1
 | Property | Status | Where |
 | --- | --- | --- |
 | Termination on arbitrary bytes | Proved | `DnsCompress/Codec.lean` (`go`) |
-| No out-of-bounds read | Proved | `DnsCompress/Proofs.lean` (`byteAt_lt`, `decode_oob`) |
-| Validity of decoded names | Proved | `DnsCompress/Proofs.lean` (`decode_valid`) |
-| Bytes-consumed bound | Proved | `DnsCompress/Proofs.lean` (`decode_end_le`) |
-| Uncompressed round trip | Proved | `DnsCompress/Proofs.lean` (`roundtrip`) |
-| Pointer expansion | Proved | `DnsCompress/Proofs.lean` (`pointer_expand`) |
-| Text format (`toText` / `ofText?`) | Tested | `Tests.lean`, `tests/diff_name.py` |
-| Message owner-name walker | Tested | `Tests.lean`, `tests/diff_message.py` |
+| Bounds safety (`byteAt_lt`, `decode_oob` only; mid-name truncation is tested, not proved) | Proved | `DnsCompress/Proofs.lean` (`byteAt_lt`, `decode_oob`) |
+| Validity of decoded names (for `some` outputs) | Proved | `DnsCompress/Proofs.lean` (`decode_valid`) |
+| Bytes-consumed bound (`e ≤ buf.size` only) | Proved | `DnsCompress/Proofs.lean` (`decode_end_le`) |
+| Uncompressed round trip (for `Valid` names) | Proved | `DnsCompress/Proofs.lean` (`roundtrip`) |
+| Pointer expansion (single label-run + pointer step) | Proved | `DnsCompress/Proofs.lean` (`pointer_expand`) |
+| Rejection of reserved types (`0x40..0xBF`), forward/same-run pointers (`t ≥ start`), truncation, and over-255 input | **Tested, not proved** | `Tests.lean`, `tests/diff_name.py` |
+| Text format (`toText` / `ofText?`) | Tested, not proved | `Tests.lean`, `tests/diff_name.py` |
+| Message owner-name walker | Tested, not proved | `Tests.lean`, `tests/diff_message.py` |
 
 ## Pointer policy
 
@@ -56,9 +57,15 @@ Proofs are checked by the Lean 4 kernel (`v4.36.0`) and depend only on the stand
 - Compressing encoder (`encodeName` emits uncompressed wire format only)
 - Names embedded inside RR RDATA (only owner names are decoded)
 - EDNS0 / OPT records and extended label types (`0x40`, `0x80`)
-- Case-insensitive DNS name comparison
+- Pointer chains over 16 hops are accepted (strictly decreasing chains are decoded; `dnspython` rejects chains > 16 hops with `PointerChainTooLong`)
+- No hop or step budget across a message (`parseMessage` has no pointer memoization or cross-RR step limit)
+- ASCII-only text (`Name.ofText?` requires a trailing dot like `dnspython` with `origin=None`, and rejects non-ASCII characters without IDNA/Punycode)
+- No case-insensitive DNS name comparison
 - Structured error reasons (failures return `none` / `ERR`)
-- Performance tuning
+
+## AI assistance
+
+Parts of this repository—including initial Lean proof/module drafting, test/CLI scaffolding, and audit-remediation edits—were written with AI coding-assistant help. Verification does not rely on trusting AI output: every theorem in `DnsCompress.Proofs` is checked by the Lean 4 kernel (`v4.36.0`) via `lake build`, `lake env leanchecker DnsCompress.Proofs`, and `#print axioms` (standard axioms `propext`, `Classical.choice`, `Quot.sound` only); compiled performance and unverified modules (`Text.lean`, `Message.lean`, `Main.lean`) were checked via `lake exe dnscompress-tests`, differential tests against `dnspython`, generated C IR inspection, and mutation/oracle fuzzing.
 
 ## Related work
 
