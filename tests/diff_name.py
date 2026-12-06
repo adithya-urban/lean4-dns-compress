@@ -230,7 +230,9 @@ def test_of_text(rng: random.Random) -> int:
         ("relative_single", "a"),
         ("relative_fqdn", "www.example.com"),
         ("relative_escaped_dot", r"a\."),
+        ("relative_dec_dot", r"\046"),
         ("relative_multi", r"a\.b.c"),
+        ("escaped_dot_absolute", r"\.."),
     ]
     for _ in range(30):
         labels = rand_name(rng, 1, 4)
@@ -258,12 +260,7 @@ def test_of_text(rng: random.Random) -> int:
         except Exception:
             dns_res = "ERR"
 
-        if cat.startswith("relative_"):
-            # Temporary pre-T4 check: dnspython rejects relative names; ours currently accepts them.
-            if dns_res != "ERR":
-                print(f"UNEXPECTED [ofText?/{cat}] {text!r}: dnspython did not reject relative name")
-                unexpected += 1
-        elif ours != dns_res:
+        if ours != dns_res:
             print(f"UNEXPECTED [ofText?/{cat}] {text!r}: ours={ours!r}, dnspython={dns_res!r}")
             unexpected += 1
 

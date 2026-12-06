@@ -94,6 +94,14 @@ def main : IO UInt32 := do
   let txt := Name.toText special
   let r15 ← check "text_roundtrip_special" (Name.ofText? txt == some special)
 
+  let r15b ← check "text_rejects_relative"
+    ((Name.ofText? "a" |>.isNone) &&
+     (Name.ofText? "www.example.com" |>.isNone) &&
+     (Name.ofText? "a\\." |>.isNone) &&
+     (Name.ofText? "\\046" |>.isNone) &&
+     Name.ofText? "." == some [] &&
+     Name.ofText? "\\.." == some [[0x2E]])
+
   let r16 ← check "message_walker_compressed" (match parseMessage testMessage with
     | some [ (.qd, qn, 1, 1), (.an, an, 1, 1), (.ar, arn, 28, 1) ] =>
       Name.toText qn == "www.example.com." &&
@@ -113,5 +121,5 @@ def main : IO UInt32 := do
   let rdlenPastBytes := testMessage.data.set! (testMessage.size - 17) 0x11
   let r20 ← check "message_rdlength_past_end" (parseMessage ⟨rdlenPastBytes⟩ |>.isNone)
 
-  let all := [r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11, r12, r13, r14, r15, r16, r17, r18, r19, r20]
+  let all := [r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11, r12, r13, r14, r15, r15b, r16, r17, r18, r19, r20]
   if all.all id then pure 0 else pure 1

@@ -38,8 +38,7 @@ private def parseChars (cs : List Char) (cur : List UInt8) (acc : List Label) :
     Option DomainName :=
   match cs with
   | [] =>
-    let final := if cur.isEmpty then acc else cur.reverse :: acc
-    some final.reverse
+    if cur.isEmpty then some acc.reverse else none
   | '.' :: rest =>
     if cur.isEmpty then none
     else parseChars rest [] (cur.reverse :: acc)
