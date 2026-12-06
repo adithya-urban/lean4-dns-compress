@@ -10,4 +10,27 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: leanprover/lean-action@v1.7.1
-      - run: lake build
+        with:
+          build: "false"
+      - name: Build and check axioms
+        run: |
+          set -o pipefail
+          lake build 2>&1 | tee build.log
+          if grep -qE "sorryAx|ofReduceBool|declaration uses 'sorry'" build.log; then
+            echo "Forbidden axiom or sorry detected in build output"
+            exit 1
+          fi
+          if grep -rnE "\b(sorry|native_decide|axiom|partial|unsafe|implemented_by)\b" DnsCompress/; then
+            echo "Forbidden keyword detected in DnsCompress/"
+            exit 1
+          fi
+      - name: Run Lean unit tests
+        run: lake exe dnscompress-tests
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Run differential tests against dnspython
+        run: |
+          pip install dnspython
+          python tests/diff_name.py
+          python tests/diff_message.py
