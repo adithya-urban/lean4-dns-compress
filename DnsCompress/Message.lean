@@ -57,7 +57,8 @@ def parseMessage (buf : ByteArray) : Option (List (Section × DomainName × Nat 
   let (qds, p1) ← walkQuestions buf 12 qdCount
   let (ans, p2) ← walkRRs .an buf p1 anCount
   let (nss, p3) ← walkRRs .ns buf p2 nsCount
-  let (ars, _) ← walkRRs .ar buf p3 arCount
-  pure (qds ++ ans ++ nss ++ ars)
+  let (ars, endOff) ← walkRRs .ar buf p3 arCount
+  if endOff != buf.size then none
+  else pure (qds ++ ans ++ nss ++ ars)
 
 end DnsCompress

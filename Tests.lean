@@ -101,5 +101,17 @@ def main : IO UInt32 := do
       Name.toText arn == "ns.www.example.com."
     | _ => false)
 
-  let all := [r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11, r12, r13, r14, r15, r16]
+  let trailingMsg : ByteArray := ⟨testMessage.data ++ #[0xDE, 0xAD, 0xBE, 0xEF]⟩
+  let r17 ← check "message_trailing_bytes" (parseMessage trailingMsg |>.isNone)
+
+  let r18 ← check "message_truncated_all_boundaries"
+    ((List.range testMessage.size).all (fun i => (parseMessage (testMessage.extract 0 i)).isNone))
+
+  let overCountBytes := testMessage.data.set! 7 2
+  let r19 ← check "message_overcount_header" (parseMessage ⟨overCountBytes⟩ |>.isNone)
+
+  let rdlenPastBytes := testMessage.data.set! (testMessage.size - 17) 0x11
+  let r20 ← check "message_rdlength_past_end" (parseMessage ⟨rdlenPastBytes⟩ |>.isNone)
+
+  let all := [r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11, r12, r13, r14, r15, r16, r17, r18, r19, r20]
   if all.all id then pure 0 else pure 1

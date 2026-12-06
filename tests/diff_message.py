@@ -130,6 +130,54 @@ def parse_cli_blocks(stdout: str) -> list[list[tuple[str, str, int, int]]]:
     return blocks
 
 
+def dnspython_fails(wire: bytes) -> bool:
+    try:
+        dns.message.from_wire(wire)
+        return False
+    except Exception:
+        return True
+
+
+def make_negative_cases(rng: random.Random, valid_wires: list[bytes]) -> list[tuple[str, bytes]]:
+    neg: list[tuple[str, bytes]] = []
+
+    # 1. Trailing junk after valid messages
+    for i in range(10):
+        w = valid_wires[i]
+        junk = rng.randbytes(rng.randint(1, 16))
+        neg.append(("trailing_junk", w + junk))
+    neg.append(("trailing_junk", valid_wires[0] + b"\x00"))
+    neg.append(("trailing_junk", valid_wires[0] + b"\xde\xad\xbe\xef"))
+
+    # 2. Truncation at every byte boundary of a valid message (cut=0 tested separately because --stdin skips blank lines)
+    sample = valid_wires[0]
+    for cut in range(1, len(sample)):
+        neg.append(("truncated", sample[:cut]))
+
+    # 3. Header counts larger than the data
+    for offset in (4, 6, 8, 10):
+        buf = bytearray(valid_wires[0])
+        cnt = int.from_bytes(buf[offset : offset + 2], "big") + 1
+        buf[offset : offset + 2] = cnt.to_bytes(2, "big")
+        neg.append(("overcount", bytes(buf)))
+    neg.append(("overcount", bytes([0, 1, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]) + b"\x00" * 8))
+
+    # 4. rdlength past the end of the packet
+    base_msg = dns.message.Message(id=0x1234)
+    base_msg.use_edns(edns=False)
+    base_msg.question.append(dns.rrset.from_text("www.example.com.", 0, "IN", "A"))
+    base_msg.answer.append(dns.rrset.from_text("www.example.com.", 60, "IN", "A", "1.2.3.4"))
+    base_wire = bytearray(base_msg.to_wire())
+    # Last RR ends at len(base_wire); rdlen is 2 bytes before the 4-byte A rdata
+    rdlen_pos = len(base_wire) - 6
+    for delta in (1, 10, 1000):
+        bad = bytearray(base_wire)
+        bad[rdlen_pos : rdlen_pos + 2] = (4 + delta).to_bytes(2, "big")
+        neg.append(("rdlength_past_end", bytes(bad)))
+
+    return neg
+
+
 def main() -> int:
     rng = random.Random(20260402)
     msgs = [build_message(rng) for _ in range(50)]
@@ -158,6 +206,51 @@ def main() -> int:
     print(f"Messages tested: {len(msgs)}, total entries: {total_rrs}")
     print(f"UNEXPECTED disagreements: {unexpected}")
     if unexpected:
+        return 1
+
+    neg_cases = make_negative_cases(rng, wires)
+    neg_stdin = "\n".join(to_hex(w) for _, w in neg_cases) + "\n"
+    neg_blocks = parse_cli_blocks(run_cli_stdin(["names", "--stdin"], neg_stdin))
+    if len(neg_blocks) != len(neg_cases):
+        print(f"UNEXPECTED negative block count mismatch: got {len(neg_blocks)}, expected {len(neg_cases)}")
+        return 1
+
+    neg_counts: dict[str, int] = {}
+    neg_unexpected = 0
+    for i, ((cat, w), got) in enumerate(zip(neg_cases, neg_blocks)):
+        neg_counts[cat] = neg_counts.get(cat, 0) + 1
+        if not dnspython_fails(w):
+            print(f"UNEXPECTED [{cat}] case {i}: dnspython accepted negative case")
+            neg_unexpected += 1
+        if got != [("ERR", "", -1, -1)]:
+            print(f"UNEXPECTED [{cat}] case {i}: ours={got!r}, expected ERR")
+            neg_unexpected += 1
+
+    # Also check 0-byte (empty) truncation via direct CLI invocation
+    import subprocess
+    from common import ROOT, find_binary
+    empty_proc = subprocess.run(
+        find_binary() + ["names", ""],
+        capture_output=True,
+        text=True,
+        cwd=ROOT,
+        check=False,
+    )
+    if empty_proc.returncode != 1 or empty_proc.stdout.strip() != "ERR" or not dnspython_fails(b""):
+        print(f"UNEXPECTED [truncated] empty input: rc={empty_proc.returncode}, out={empty_proc.stdout!r}")
+        return 1
+    neg_counts["truncated"] = neg_counts.get("truncated", 0) + 1
+
+    for req_cat in ("trailing_junk", "truncated", "overcount", "rdlength_past_end"):
+        if neg_counts.get(req_cat, 0) == 0:
+            print(f"UNEXPECTED: missing negative category {req_cat}")
+            return 1
+
+    print("Negative cases:")
+    for cat, n in sorted(neg_counts.items()):
+        print(f"  {cat}: {n}")
+    print(f"UNEXPECTED negative disagreements: {neg_unexpected}")
+    if neg_unexpected:
         return 1
 
     # Performance regression check: ~65 KB valid message with 5,401 RRs sharing a 255-byte name
