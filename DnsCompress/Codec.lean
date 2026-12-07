@@ -1,3 +1,10 @@
+/-
+Wire-format domain name encoder and total backward-pointer decoder.
+Enforces RFC 1035 label/wire length limits, backward-only pointers (`t < start`),
+and target non-overlap (`limit` tightened to `Nat.min limit start`).
+Does not emit compression pointers, allow forward pointers, or parse RR RDATA.
+-/
+
 import DnsCompress.Name
 
 namespace DnsCompress
@@ -11,7 +18,7 @@ private def encodeLabelsAux (acc : List UInt8) : DomainName → Option (List UIn
     let enc ← encodeLabel l
     encodeLabelsAux (enc.reverseAux acc) rest
 
-private theorem encodeLabelsAux_eq (acc : List UInt8) (ls : DomainName) :
+private theorem encodeLabelsAux_append (acc : List UInt8) (ls : DomainName) :
     encodeLabelsAux acc ls = (encodeLabelsAux [] ls).map (acc.reverse ++ ·) := by
   induction ls generalizing acc with
   | nil => simp [encodeLabelsAux]
@@ -42,12 +49,13 @@ theorem encodeLabels_cons (l : Label) (rest : DomainName) :
   | none => rfl
   | some enc =>
     simp only
-    rw [encodeLabelsAux_eq (enc.reverseAux []) rest]
+    rw [encodeLabelsAux_append (enc.reverseAux []) rest]
     change Option.map (fun x => (enc.reverseAux []).reverse ++ x) (encodeLabels rest) = _
     cases encodeLabels rest with
     | none => rfl
     | some res => simp [List.reverseAux_eq]
 
+/-- Encode a valid domain name into uncompressed root-terminated wire bytes. -/
 def encodeName (n : DomainName) : Option (List UInt8) :=
   if wireLen n ≤ 255 then
     match encodeLabels n with
@@ -55,6 +63,7 @@ def encodeName (n : DomainName) : Option (List UInt8) :=
     | none => none
   else none
 
+-- Use `buf[i]?` for O(1) byte access; `buf.data[i]?` copies the whole ByteArray per read.
 def byteAt (buf : ByteArray) (i : Nat) : Option UInt8 := buf[i]?
 
 private def readBytesAux (buf : ByteArray) (p : Nat) (acc : List UInt8) :
@@ -64,7 +73,7 @@ private def readBytesAux (buf : ByteArray) (p : Nat) (acc : List UInt8) :
     let b ← byteAt buf p
     readBytesAux buf (p + 1) (b :: acc) k
 
-private theorem readBytesAux_eq (buf : ByteArray) (p : Nat) (acc : List UInt8) (k : Nat) :
+private theorem readBytesAux_append (buf : ByteArray) (p : Nat) (acc : List UInt8) (k : Nat) :
     readBytesAux buf p acc k = (readBytesAux buf p [] k).map (acc.reverse ++ ·) := by
   induction k generalizing p acc with
   | zero => simp [readBytesAux]
@@ -95,17 +104,17 @@ theorem readBytes_succ (buf : ByteArray) (p k : Nat) :
   | none => rfl
   | some b =>
     simp only
-    rw [readBytesAux_eq buf (p + 1) [b] k]
+    rw [readBytesAux_append buf (p + 1) [b] k]
     change Option.map (fun x => [b].reverse ++ x) (readBytes buf (p + 1) k) = _
     cases readBytes buf (p + 1) k with
     | none => rfl
     | some rest => simp
 
--- Pointer targets must be strictly less than `start`, the start of the current
--- label run, and any target label run must stay strictly below `limit` (which is
--- tightened to `Nat.min limit start` on each jump, matching dnspython's `restrict_end`).
--- This rejects cycles, forward pointers, and target overlaps with earlier runs,
--- and provides the lexicographic termination measure below.
+-- `start` is the start offset of the current label run. Requiring every pointer
+-- target `t < start` (not merely `t < p`) rejects cycles, forward pointers, and
+-- jumps back into the current label run, giving the lexicographic measure `(start, buf.size - p)`.
+-- Tightening `limit` to `Nat.min limit start` prevents a target run from overlapping earlier segments.
+/-- Tail-recursive wire-name decoder; `acc` stores labels in reverse for O(1) prepending. -/
 def go (buf : ByteArray) (limit start p total : Nat) (acc : List Label)
     (endOff : Option Nat) : Option (DomainName × Nat) :=
   if p < limit then
@@ -115,6 +124,7 @@ def go (buf : ByteArray) (limit start p total : Nat) (acc : List Label)
       let v := b.toNat
       if v = 0 then some (acc.reverse, endOff.getD (p + 1))
       else if v < 64 then
+        -- Reserve `+ 1` for the mandatory trailing root byte so `acc` stays bounded below 255 bytes.
         if total + 1 + v + 1 > 255 then none
         else if p + 1 + v > limit then none
         else match readBytes buf (p + 1) v with
@@ -141,6 +151,7 @@ decreasing_by
     exact Prod.Lex.right _ (by omega)
   · exact Prod.Lex.left _ _ (by assumption)
 
+/-- Decode a compressed or uncompressed domain name starting at byte offset `off`. -/
 def decodeName (buf : ByteArray) (off : Nat) : Option (DomainName × Nat) :=
   go buf buf.size off off 0 [] none
 

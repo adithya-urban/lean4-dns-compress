@@ -1,3 +1,9 @@
+/-
+Standalone axiom audit script run by CI (`lake env lean Audit.lean`).
+Prints `#print axioms` for every public theorem in `Proofs` and `MessageProofs`.
+Intentionally excluded from `DnsCompress.lean` so `lake exe dnscompress` emits nothing on stderr.
+-/
+
 import DnsCompress.Proofs
 import DnsCompress.MessageProofs
 

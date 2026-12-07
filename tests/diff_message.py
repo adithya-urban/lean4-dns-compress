@@ -1,3 +1,5 @@
+"""Differential and regression tests comparing `dnscompress names` against dnspython on valid, malformed, and large compressed messages."""
+
 import random
 import subprocess
 import sys

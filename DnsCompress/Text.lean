@@ -1,3 +1,9 @@
+/-
+Presentation-text formatter and parser (`Name.toText`, `Name.ofText?`).
+Handles dot-terminated ASCII names, backslash escapes, and `\DDD` escapes.
+Does not support IDNA/non-ASCII text or relative names, and is tested rather than proved.
+-/
+
 import DnsCompress.Name
 
 namespace DnsCompress
@@ -60,11 +66,10 @@ def parseChars (cs : List Char) (cur : List UInt8) (acc : List Label) :
       parseChars rest (UInt8.ofNat c.toNat :: cur) acc
     else none
 
-/-- Parse DNS presentation text into a valid domain name.
-    Any valid ASCII name has at most 254 wire label+length bytes; even if every
-    label byte uses a 4-char `\DDD` escape, text length is at most 1016 bytes. -/
+/-- Parse an absolute dot-terminated ASCII domain name into a `DomainName`. -/
 def ofText? (s : String) : Option DomainName :=
   if s == "." then some []
+  -- Even if every byte of a valid 255-byte name uses a 4-char `\DDD` escape, text is at most 1004 bytes.
   else if s.isEmpty || s.utf8ByteSize > 1016 then none
   else do
     let n ← parseChars s.toList [] []

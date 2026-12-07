@@ -1,3 +1,9 @@
+/-
+Unit and regression test suite for `DnsCompress` (`lake exe dnscompress-tests`).
+Exercises wire decoding, pointer policies, encoding, presentation text, message walking,
+and pure CLI functions. Does not invoke external oracles (`tests/diff_*.py` handles that).
+-/
+
 import DnsCompress
 
 open DnsCompress
@@ -51,39 +57,39 @@ private def testMessage : ByteArray :=
 
 def main : IO UInt32 := do
   let rfc := rfc1035Buffer
-  let r1 ← check "rfc1035_f_isi_arpa" (match decodeName rfc 20 with
+  let r1 ← check "decodes uncompressed F.ISI.ARPA. from RFC 1035 buffer" (match decodeName rfc 20 with
     | some (n, 32) => Name.toText n == "F.ISI.ARPA."
     | _ => false)
-  let r2 ← check "rfc1035_foo_f_isi_arpa" (match decodeName rfc 40 with
+  let r2 ← check "decodes compressed FOO.F.ISI.ARPA. pointer from RFC 1035 buffer" (match decodeName rfc 40 with
     | some (n, 46) => Name.toText n == "FOO.F.ISI.ARPA."
     | _ => false)
-  let r3 ← check "root_name" (match decodeName ⟨#[0]⟩ 0 with
+  let r3 ← check "decodes single zero byte as root domain" (match decodeName ⟨#[0]⟩ 0 with
     | some (n, 1) => n == [] && Name.toText n == "."
     | _ => false)
-  let r4 ← check "only_pointer" (match decodeName ⟨#[1, 0x61, 0, 0xC0, 0]⟩ 3 with
+  let r4 ← check "decodes bare compression pointer to earlier label" (match decodeName ⟨#[1, 0x61, 0, 0xC0, 0]⟩ 3 with
     | some (n, 5) => Name.toText n == "a."
     | _ => false)
-  let r5 ← check "chained_pointer" (match decodeName rfc 64 with
+  let r5 ← check "decodes chained two-hop compression pointer" (match decodeName rfc 64 with
     | some (n, 66) => Name.toText n == "FOO.F.ISI.ARPA."
     | _ => false)
-  let r6 ← check "self_pointer" (decodeName ⟨#[0xC0, 0x00]⟩ 0 |>.isNone)
-  let r7 ← check "two_step_cycle" (decodeName ⟨#[0xC0, 0x02, 0xC0, 0x00]⟩ 0 |>.isNone)
-  let r8 ← check "forward_pointer" (decodeName ⟨#[0xC0, 0x02, 0x00]⟩ 0 |>.isNone)
-  let r9 ← check "missing_pointer_second_byte" (decodeName ⟨#[0xC0]⟩ 0 |>.isNone)
-  let r10 ← check "truncated_label" (decodeName ⟨#[0x03, 0x61, 0x62]⟩ 0 |>.isNone)
-  let r11 ← check "reserved_label_0x40" (decodeName ⟨#[0x40, 0x00]⟩ 0 |>.isNone)
-  let r12 ← check "reserved_label_0x80" (decodeName ⟨#[0x80, 0x00]⟩ 0 |>.isNone)
+  let r6 ← check "rejects self-referential pointer at offset 0" (decodeName ⟨#[0xC0, 0x00]⟩ 0 |>.isNone)
+  let r7 ← check "rejects two-step cyclic compression pointer" (decodeName ⟨#[0xC0, 0x02, 0xC0, 0x00]⟩ 0 |>.isNone)
+  let r8 ← check "rejects forward compression pointer" (decodeName ⟨#[0xC0, 0x02, 0x00]⟩ 0 |>.isNone)
+  let r9 ← check "rejects truncated one-byte compression pointer" (decodeName ⟨#[0xC0]⟩ 0 |>.isNone)
+  let r10 ← check "rejects label truncated mid-payload" (decodeName ⟨#[0x03, 0x61, 0x62]⟩ 0 |>.isNone)
+  let r11 ← check "rejects reserved label header byte 0x40" (decodeName ⟨#[0x40, 0x00]⟩ 0 |>.isNone)
+  let r12 ← check "rejects reserved label header byte 0x80" (decodeName ⟨#[0x80, 0x00]⟩ 0 |>.isNone)
 
   -- Over-255-byte expanded name: 4 labels of 63 bytes + root = 257 > 255
   let lab63 : List UInt8 := [63] ++ List.replicate 63 0x61
   let over255 := ⟨(lab63 ++ lab63 ++ lab63 ++ lab63 ++ [0]).toArray⟩
-  let r13 ← check "over_255_wire_len" (decodeName over255 0 |>.isNone)
+  let r13 ← check "rejects uncompressed name exceeding 255 wire bytes" (decodeName over255 0 |>.isNone)
 
   -- Expanded via pointer over 255 bytes: 3*64 + 62 + 1 = 255 at 0, then 1-byte label + ptr at 256 -> 257
   let lab61 : List UInt8 := [61] ++ List.replicate 61 0x62
   let base255 := lab63 ++ lab63 ++ lab63 ++ lab61 ++ [0]
   let expOver255 := ⟨(base255 ++ [1, 0x63, 0xC0, 0]).toArray⟩
-  let r14 ← check "over_255_pointer_expanded" (decodeName expOver255 255 |>.isNone)
+  let r14 ← check "rejects pointer-expanded name exceeding 255 wire bytes" (decodeName expOver255 255 |>.isNone)
 
   -- toText / ofText? round trip and exact formatting with dots, backslashes, spaces, specials, and all 256 bytes
   let special : DomainName :=
@@ -92,14 +98,14 @@ def main : IO UInt32 := do
     , [0x22, 0x28, 0x29, 0x3B, 0x40, 0x24]
     ]
   let txt := Name.toText special
-  let r15 ← check "text_roundtrip_special"
+  let r15 ← check "round-trips special escapes and all 256 byte values through text"
     (txt == "a\\.b.\\\\\\032\\128\\255.\\\"\\(\\)\\;\\@\\$." &&
      Name.ofText? txt == some special &&
      (List.range 256).all (fun b =>
        let lab : Label := [UInt8.ofNat b]
        Name.ofText? (Name.toText [lab]) == some [lab]))
 
-  let r15c ← check "encode_validation"
+  let r15c ← check "rejects invalid label lengths and overlong names in encodeName"
     ((encodeLabel [] |>.isNone) &&
      (encodeLabel (List.replicate 64 0x61) |>.isNone) &&
      (encodeLabel (List.replicate 63 0x61) |>.isSome) &&
@@ -113,11 +119,11 @@ def main : IO UInt32 := do
   -- Pointer target label run overlapping caller's start offset must be rejected
   let overlapBuf : ByteArray :=
     ⟨#[0x0F] ++ (List.replicate 15 0x41).toArray ++ #[0x05, 0x03, 0x61, 0x62, 0x63, 0xC0, 0x00]⟩
-  let r15d ← check "pointer_target_overlap"
+  let r15d ← check "rejects pointer target label run overlapping caller offset"
     ((decodeName overlapBuf 17 |>.isNone) &&
      (decodeName ⟨#[1, 0x61, 0, 1, 0x62, 0xC0, 0]⟩ 3 == some ([[0x62], [0x61]], 7)))
 
-  let r15b ← check "text_rejects_relative"
+  let r15b ← check "rejects relative names without trailing dot in ofText?"
     ((Name.ofText? "a" |>.isNone) &&
      (Name.ofText? "www.example.com" |>.isNone) &&
      (Name.ofText? "a\\." |>.isNone) &&
@@ -125,7 +131,7 @@ def main : IO UInt32 := do
      Name.ofText? "." == some [] &&
      Name.ofText? "\\.." == some [[0x2E]])
 
-  let r16 ← check "message_walker_compressed" (match parseMessage testMessage with
+  let r16 ← check "walks compressed owner names across qd, an, and ar sections" (match parseMessage testMessage with
     | some [ (.qd, qn, 1, 1), (.an, an, 1, 1), (.ar, arn, 28, 1) ] =>
       Name.toText qn == "www.example.com." &&
       Name.toText an == "www.example.com." &&
@@ -133,28 +139,28 @@ def main : IO UInt32 := do
     | _ => false)
 
   let trailingMsg : ByteArray := ⟨testMessage.data ++ #[0xDE, 0xAD, 0xBE, 0xEF]⟩
-  let r17 ← check "message_trailing_bytes" (parseMessage trailingMsg |>.isNone)
+  let r17 ← check "rejects message with trailing bytes after ar section" (parseMessage trailingMsg |>.isNone)
 
-  let r18 ← check "message_truncated_all_boundaries"
+  let r18 ← check "rejects every strict prefix truncation of a valid message"
     ((List.range testMessage.size).all (fun i => (parseMessage (testMessage.extract 0 i)).isNone))
 
   let overCountBytes := testMessage.data.set! 7 2
-  let r19 ← check "message_overcount_header" (parseMessage ⟨overCountBytes⟩ |>.isNone)
+  let r19 ← check "rejects message whose header count exceeds available records" (parseMessage ⟨overCountBytes⟩ |>.isNone)
 
   let rdlenPastBytes := testMessage.data.set! (testMessage.size - 17) 0x11
-  let r20 ← check "message_rdlength_past_end" (parseMessage ⟨rdlenPastBytes⟩ |>.isNone)
+  let r20 ← check "rejects resource record whose rdlength exceeds buffer size" (parseMessage ⟨rdlenPastBytes⟩ |>.isNone)
 
   -- Large question count (13,000 empty-owner questions) tests tail-recursive walkQuestions
   let qdCount13k : Nat := 13000
   let qdHdr13k : List UInt8 := [0x12, 0x34, 0x01, 0x00, 0x32, 0xC8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
   let qdEntry : Array UInt8 := #[0, 0, 1, 0, 1]
   let qdBody13k := (List.range qdCount13k).foldl (fun (acc : Array UInt8) _ => acc ++ qdEntry) qdHdr13k.toArray
-  let r21 ← check "message_13k_questions" (match parseMessage ⟨qdBody13k⟩ with
+  let r21 ← check "walks 13000-question message without stack overflow" (match parseMessage ⟨qdBody13k⟩ with
     | some entries => entries.length == qdCount13k
     | none => false)
 
   let emptyMsg : ByteArray := ⟨#[0x12, 0x34, 0x81, 0x80, 0, 0, 0, 0, 0, 0, 0, 0]⟩
-  let r22 ← check "message_empty_all_sections" (parseMessage emptyMsg == some [])
+  let r22 ← check "accepts 12-byte message with zero counts in all sections" (parseMessage emptyMsg == some [])
 
   let hdr3q1n1a : Array UInt8 := #[0xAA, 0xBB, 0x81, 0x80, 0, 3, 0, 1, 0, 1, 0, 1]
   -- Offset 12: q0 = www.example.com. (17 bytes, ends 29) + qtype/qclass (4 -> 33)
@@ -169,7 +175,7 @@ def main : IO UInt32 := do
   -- AR owner=edge.(ptr->54)
   let arPtrAn : Array UInt8 := #[4, 0x65, 0x64, 0x67, 0x65, 0xC0, 54, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 1, 2, 3, 4]
   let fullMsgBytes := hdr3q1n1a ++ q0Bytes ++ q1Bytes ++ q2Bytes ++ anZeroRdPtr ++ nsZeroRdlen ++ arPtrAn
-  let r23 ← check "message_all_sections_cross_compression_rdata_ptr" (match parseMessage ⟨fullMsgBytes⟩ with
+  let r23 ← check "walks all four sections with cross-section pointers and 0xC000 rdata" (match parseMessage ⟨fullMsgBytes⟩ with
     | some [ (.qd, q0, 1, 1), (.qd, q1, 28, 1), (.qd, q2, 15, 1), (.an, an, 16, 1), (.ns, ns, 2, 1), (.ar, ar, 1, 1) ] =>
       Name.toText q0 == "www.example.com." &&
       Name.toText q1 == "sub.www.example.com." &&
@@ -182,7 +188,7 @@ def main : IO UInt32 := do
   let badAnOwnerBytes := hdr3q1n1a ++ q0Bytes ++ q1Bytes ++ q2Bytes ++
     #[0x40, 0x00, 0, 1, 0, 1, 0, 0, 0, 1, 0, 0] ++ nsZeroRdlen ++ arPtrAn
   let badNsOvercount := #[0x12, 0x34, 0x00, 0x00, 0, 0, 0, 0, 0, 1, 0, 0]
-  let r24 ← check "message_invalid_rr_owner_and_section_overcount"
+  let r24 ← check "rejects invalid rr owner name and ns section overcount"
     ((parseMessage ⟨badAnOwnerBytes⟩ |>.isNone) &&
      (parseMessage ⟨badNsOvercount⟩ |>.isNone))
 
@@ -195,7 +201,7 @@ def main : IO UInt32 := do
       #[0, 1, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0] ++ w.toArray ++ #[0, 1, 0, 1] ++
         #[0xC0, 12, 0, 1, 0, 1, 0, 0, 0, 1, 0, 0]
     | none => #[]
-  let r25 ← check "max_127_labels_and_255_wire_in_message"
+  let r25 ← check "round-trips and walks 127-label 255-byte domain name"
     (Name.ofText? maxText127 == some max127 &&
      Name.toText max127 == maxText127 &&
      match parseMessage ⟨maxMsgBytes⟩ with
@@ -219,7 +225,7 @@ def main : IO UInt32 := do
       let ownerOff := if i == 0 then 12 else 19 + (i - 1) * 12
       acc ++ #[UInt8.ofNat (0xC0 + ownerOff / 256), UInt8.ofNat (ownerOff % 256),
                0, 1, 0, 1, 0, 0, 0, 1, 0, 0]) #[])
-  let r26 ← check "message_18_hop_pointer_chain"
+  let r26 ← check "decodes 18-hop decodeName and 19-hop parseMessage pointer chains"
     ((match decodeName ⟨chainHdr ++ chainBody⟩ lastHopOff with
       | some (n, endOff) => n == [[0x7A]] && endOff == lastHopOff + 2
       | none => false) &&
@@ -227,13 +233,13 @@ def main : IO UInt32 := do
       | some entries => entries.length == 20 && entries.all (fun (_, n, _, _) => n == [[0x7A]])
       | none => false))
 
-  let r27 ← check "text_non_ascii_and_oversized_rejected"
+  let r27 ← check "rejects non-ascii UTF-8 and oversized inputs in ofText?"
     ((Name.ofText? "café." |>.isNone) &&
      (Name.ofText? "bücher.example." |>.isNone) &&
      (Name.ofText? (String.ofList (List.replicate 600 'a') ++ ".") |>.isNone) &&
      (Name.ofText? (String.intercalate "." (List.replicate 300 "a") ++ ".") |>.isNone))
 
-  let r28 ← check "cli_dec_and_hex_edge_cases"
+  let r28 ← check "parses valid and rejects malformed decimal and hex CLI inputs"
     (Cli.parseDecNat? "0" == some 0 &&
      Cli.parseDecNat? "42" == some 42 &&
      (Cli.parseDecNat? "1_0" |>.isNone) &&
@@ -245,7 +251,7 @@ def main : IO UInt32 := do
      (Cli.parseHex "0g" |>.isNone) &&
      Cli.toHex [0x0A, 0xFF] == "0aff")
 
-  let r29 ← check "cli_pure_commands"
+  let r29 ← check "formats single-shot and stdin CLI commands accurately"
     (Cli.runEncode "www.example.com." == some "03777777076578616d706c6503636f6d00" &&
      (Cli.runEncode "www.example.com" |>.isNone) &&
      Cli.runDecodeLine "0" "03777777076578616d706c6503636f6d00" == some "OK 17 www.example.com." &&
@@ -267,7 +273,7 @@ def main : IO UInt32 := do
   -- Tail-recursive stack safety of readBytes and encodeLabels on large direct calls
   let bigBytes := ByteArray.mk (Array.replicate 20000 (0x41 : UInt8))
   let bigLabels : DomainName := List.replicate 20000 [0x41]
-  let r30 ← check "tail_rec_readBytes_and_encodeLabels"
+  let r30 ← check "runs readBytes and encodeLabels on 20000-item inputs without stack overflow"
     ((match readBytes bigBytes 0 20000 with
       | some bs => bs.length == 20000
       | none => false) &&

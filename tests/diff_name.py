@@ -217,7 +217,7 @@ def dnspython_decode(pkt: bytes, off: int) -> str:
 
 
 def test_of_text(rng: random.Random) -> int:
-    """Differential test of Name.ofText? (`encode` CLI) against dns.name.from_text."""
+    """Compare Name.ofText? (`encode` CLI) against dns.name.from_text on valid, invalid, relative, and non-ASCII names."""
     samples: list[tuple[str, str]] = [
         ("root", "."),
         ("simple", "a."),
@@ -251,7 +251,7 @@ def test_of_text(rng: random.Random) -> int:
         ("escaped_dot_absolute", r"\.."),
     ]
     for b in range(256):
-        samples.append((f"dec_all_256", f"\\{b:03d}."))
+        samples.append(("dec_all_256", f"\\{b:03d}."))
     for _ in range(30):
         labels = rand_name(rng, 1, 4)
         samples.append(("random_valid", dns.name.Name(labels + [b""]).to_text()))
@@ -299,7 +299,7 @@ def test_of_text(rng: random.Random) -> int:
 
 
 def test_to_text_256() -> int:
-    """Differential test of Name.toText across all 256 single-byte values and special characters."""
+    """Compare Name.toText escaping against dnspython on all 256 single-byte labels and special ASCII octets."""
     pkts: list[tuple[str, bytes]] = []
     for b in range(256):
         pkts.append((f"byte_{b:02x}", bytes([1, b, 0])))
@@ -323,7 +323,7 @@ def test_to_text_256() -> int:
 
 
 def test_single_shot_decode_cli() -> int:
-    """Test single-shot `dnscompress decode <offset> <hex>` CLI behavior."""
+    """Verify single-shot `decode`, `--help`, exit codes, CRLF, blank lines, and invalid UTF-8 stdin handling."""
     bin_cmd = find_binary()
     cli_cases: list[tuple[str, list[str], int, str]] = [
         ("root", ["decode", "0", "00"], 0, "OK 1 ."),

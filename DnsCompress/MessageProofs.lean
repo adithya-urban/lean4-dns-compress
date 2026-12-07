@@ -1,3 +1,10 @@
+/-
+Supporting proofs for `Message.lean`: pointer-cache equivalence and message framing.
+Establishes `decodeNameCached_sound_complete`, `parseMessage_iff_ValidMessage`,
+and rejection of short headers, truncated packets, and trailing bytes.
+Does not verify RDATA contents, `Std.HashMap` runtime bounds, or `Main.lean` I/O.
+-/
+
 import DnsCompress.Name
 import DnsCompress.Codec
 import DnsCompress.Message
@@ -31,7 +38,9 @@ private theorem decodesAt_widen_limit (buf : ByteArray) (L1 L2 start p : Nat)
     rw [hmin]
     exact hsub
 
-private theorem decodesAt_det_across_limits (buf : ByteArray) (L1 L2 start p : Nat)
+-- Induction on the first `DecodesAt` derivation generalizing `L2`, `n2`, and `e2`.
+-- Matches constructor tags by contradicting the header byte at `p`, and recurses on `L2.min _` in `ptr`.
+private theorem decodesAt_deterministic_across_limits (buf : ByteArray) (L1 L2 start p : Nat)
     (n1 n2 : DomainName) (e1 e2 : Nat)
     (h1 : DecodesAt buf L1 start p n1 e1)
     (h2 : DecodesAt buf L2 start p n2 e2) : n1 = n2 ∧ e1 = e2 := by
@@ -78,12 +87,12 @@ private theorem decodesAt_det_across_limits (buf : ByteArray) (L1 L2 start p : N
       have hih := ih (Nat.min L2 _) _ _ hsub'
       exact ⟨hih.1, rfl⟩
 
-private theorem go_of_not_lt (buf : ByteArray) (limit start p total : Nat)
+private theorem go_none_of_p_ge_limit (buf : ByteArray) (limit start p total : Nat)
     (acc : List Label) (eo : Option Nat) (h : ¬ p < limit) :
     go buf limit start p total acc eo = none := by
   unfold go; simp [h]
 
-private theorem go_of_byte_none (buf : ByteArray) (limit start p total : Nat)
+private theorem go_none_of_byteAt_none (buf : ByteArray) (limit start p total : Nat)
     (acc : List Label) (eo : Option Nat) (hlim : p < limit) (hb : byteAt buf p = none) :
     go buf limit start p total acc eo = none := by
   unfold go; simp only [hlim, ↓reduceIte]
@@ -91,7 +100,8 @@ private theorem go_of_byte_none (buf : ByteArray) (limit start p total : Nat)
   · rfl
   · rename_i b' hb'; rw [hb] at hb'; cases hb'
 
-private theorem go_of_byte_some (buf : ByteArray) (limit start p total : Nat)
+-- One-step unfolding of `go` when `p < limit` and `byteAt buf p = some b`.
+private theorem go_unfold_byteAt_some (buf : ByteArray) (limit start p total : Nat)
     (acc : List Label) (eo : Option Nat) (hlim : p < limit) (b : UInt8) (hb : byteAt buf p = some b) :
     go buf limit start p total acc eo =
       let v := b.toNat
@@ -119,7 +129,7 @@ private theorem go_of_byte_some (buf : ByteArray) (limit start p total : Nat)
   · rename_i hnone; rw [hb] at hnone; cases hnone
   · rename_i b' hb'; rw [hb] at hb'; cases hb'; rfl
 
-private theorem goCached_of_not_lt (buf : ByteArray) (limit start p total : Nat)
+private theorem goCached_none_of_p_ge_limit (buf : ByteArray) (limit start p total : Nat)
     (fullAcc : List Label) (endOff : Option Nat)
     (curTarget? : Option Nat) (curAcc : List Label) (curLen : Nat)
     (segs : List (Nat × List Label × Nat × Nat)) (cache : PtrCache)
@@ -127,7 +137,7 @@ private theorem goCached_of_not_lt (buf : ByteArray) (limit start p total : Nat)
     goCached buf limit start p total fullAcc endOff curTarget? curAcc curLen segs cache = none := by
   rw [goCached.eq_def]; simp [h]
 
-private theorem goCached_of_byte_none (buf : ByteArray) (limit start p total : Nat)
+private theorem goCached_none_of_byteAt_none (buf : ByteArray) (limit start p total : Nat)
     (fullAcc : List Label) (endOff : Option Nat)
     (curTarget? : Option Nat) (curAcc : List Label) (curLen : Nat)
     (segs : List (Nat × List Label × Nat × Nat)) (cache : PtrCache)
@@ -139,7 +149,8 @@ private theorem goCached_of_byte_none (buf : ByteArray) (limit start p total : N
   · rfl
   · rename_i b' hb'; rw [hb] at hb'; cases hb'
 
-private theorem goCached_of_byte_some (buf : ByteArray) (limit start p total : Nat)
+-- One-step unfolding of `goCached` when `p < limit` and `byteAt buf p = some b`.
+private theorem goCached_unfold_byteAt_some (buf : ByteArray) (limit start p total : Nat)
     (fullAcc : List Label) (endOff : Option Nat)
     (curTarget? : Option Nat) (curAcc : List Label) (curLen : Nat)
     (segs : List (Nat × List Label × Nat × Nat)) (cache : PtrCache)
@@ -190,6 +201,7 @@ private theorem goCached_of_byte_some (buf : ByteArray) (limit start p total : N
   · rename_i hnone; rw [hb] at hnone; cases hnone
   · rename_i b' hb'; rw [hb] at hb'; cases hb'; rfl
 
+/-- Invariant that every cached `(s, sLen, eTop)` entry decodes cleanly within `eTop ≤ buf.size`. -/
 def CacheValid (buf : ByteArray) (cache : PtrCache) : Prop :=
   ∀ (t : Nat) (s : DomainName) (sLen eTop : Nat),
     cache[t]? = some (s, sLen, eTop) →
@@ -259,6 +271,9 @@ private theorem cacheValid_insert (buf : ByteArray) (cache : PtrCache)
   · simp only [htk, Bool.false_eq_true, ↓reduceIte] at hk
     exact hcache k s' sLen' eTop' hk
 
+-- Induction on `segs` generalizing `tChild`, `eChild`, `suf`, `sufLen`, and `cache`.
+-- Widens the child suffix to the parent target `t`, prepends `revLabs.reverse`, inserts into `cache`,
+-- and preserves `CacheValid` across the remaining outer segments.
 private theorem unwindPtrCache_valid (buf : ByteArray)
     (segs : List (Nat × List Label × Nat × Nat))
     (tChild eChild : Nat) (suf : DomainName) (sufLen : Nat) (cache : PtrCache)
@@ -296,6 +311,9 @@ private theorem unwindPtrCache_valid (buf : ByteArray)
     exact ih t segEnd (revLabs.reverse ++ suf) (segLen + sufLen) _ hcache' hrest hdec' hlen'
       ht_lt_end hend_le hbound'
 
+-- Mutual equivalence between `goCached` and `go` by functional induction (`goCached.induct`),
+-- generalizing the state (`limit`, `start`, `p`, `total`, `fullAcc`, `endOff`, `curTarget?`, `curAcc`,
+-- `curLen`, `segs`) and maintaining `CurRunOk` and `SegsOk` so cache insertions stay `CacheValid`.
 private theorem goCached_equiv (buf : ByteArray) (cache : PtrCache) (hcache : CacheValid buf cache)
     (limit start p total : Nat) (fullAcc : List Label) (endOff : Option Nat)
     (curTarget? : Option Nat) (curAcc : List Label) (curLen : Nat)
@@ -322,14 +340,15 @@ private theorem goCached_equiv (buf : ByteArray) (cache : PtrCache) (hcache : Ca
   | case1 limit start p total fullAcc endOff curTarget? curAcc curLen segs hlim hbyte =>
     intro _ _ _ _ _ _ _ _
     constructor
-    · intro n e cache' h; rw [goCached_of_byte_none buf _ _ _ _ _ _ _ _ _ _ _ hlim hbyte] at h; cases h
-    · intro n e h; rw [go_of_byte_none buf _ _ _ _ _ _ hlim hbyte] at h; cases h
+    · intro n e cache' h; rw [goCached_none_of_byteAt_none buf _ _ _ _ _ _ _ _ _ _ _ hlim hbyte] at h; cases h
+    · intro n e h; rw [go_none_of_byteAt_none buf _ _ _ _ _ _ hlim hbyte] at h; cases h
+  -- Root byte: close the active segment (if any) and unwind `segs` into `cache`.
   | case2 limit start p total fullAcc endOff curTarget? curAcc curLen segs hlim b hbyte v hv0 =>
     intro hcur hsegs htot _ hbound hlim_sz hstart_lim hstart_p
     dsimp only [v] at hv0
     have hgo_eq : go buf limit start p total fullAcc endOff =
         some (fullAcc.reverse, endOff.getD (p + 1)) := by
-      rw [go_of_byte_some buf _ _ _ _ _ _ hlim b hbyte]
+      rw [go_unfold_byteAt_some buf _ _ _ _ _ _ hlim b hbyte]
       simp only [hv0, ↓reduceIte]
     cases hct : curTarget? with
     | none =>
@@ -338,7 +357,7 @@ private theorem goCached_equiv (buf : ByteArray) (cache : PtrCache) (hcache : Ca
       subst hnil
       have hgc_eq : goCached buf limit start p total fullAcc endOff none curAcc curLen [] cache =
           some (fullAcc.reverse, endOff.getD (p + 1), cache) := by
-        rw [goCached_of_byte_some buf _ _ _ _ _ _ _ _ _ _ _ hlim b hbyte]
+        rw [goCached_unfold_byteAt_some buf _ _ _ _ _ _ _ _ _ _ _ hlim b hbyte]
         simp only [hv0, ↓reduceIte, unwindPtrCache]
       constructor
       · intro n e cache' h
@@ -377,7 +396,7 @@ private theorem goCached_equiv (buf : ByteArray) (cache : PtrCache) (hcache : Ca
       have hgc_eq : goCached buf limit start p total fullAcc endOff (some tCur) curAcc curLen segs cache =
           some (fullAcc.reverse, endOff.getD (p + 1),
             unwindPtrCache ((tCur, curAcc, curLen, p + 1) :: segs) [] 0 cache) := by
-        rw [goCached_of_byte_some buf _ _ _ _ _ _ _ _ _ _ _ hlim b hbyte]
+        rw [goCached_unfold_byteAt_some buf _ _ _ _ _ _ _ _ _ _ _ hlim b hbyte]
         simp only [hv0, ↓reduceIte]
       constructor
       · intro n e cache' h
@@ -395,11 +414,11 @@ private theorem goCached_equiv (buf : ByteArray) (cache : PtrCache) (hcache : Ca
     dsimp only [v] at hv0 hv64 hgt
     constructor
     · intro n e cache' h
-      rw [goCached_of_byte_some buf _ _ _ _ _ _ _ _ _ _ _ hlim b hbyte] at h
+      rw [goCached_unfold_byteAt_some buf _ _ _ _ _ _ _ _ _ _ _ hlim b hbyte] at h
       simp only [hv0, hv64, hgt, ↓reduceIte] at h
       cases h
     · intro n e h
-      rw [go_of_byte_some buf _ _ _ _ _ _ hlim b hbyte] at h
+      rw [go_unfold_byteAt_some buf _ _ _ _ _ _ hlim b hbyte] at h
       simp only [hv0, hv64, hgt, ↓reduceIte] at h
       cases h
   | case4 limit start p total fullAcc endOff curTarget? curAcc curLen segs hlim b hbyte v hv0 hv64 hgt hplim =>
@@ -407,11 +426,11 @@ private theorem goCached_equiv (buf : ByteArray) (cache : PtrCache) (hcache : Ca
     dsimp only [v] at hv0 hv64 hgt hplim
     constructor
     · intro n e cache' h
-      rw [goCached_of_byte_some buf _ _ _ _ _ _ _ _ _ _ _ hlim b hbyte] at h
+      rw [goCached_unfold_byteAt_some buf _ _ _ _ _ _ _ _ _ _ _ hlim b hbyte] at h
       simp only [hv0, hv64, hgt, hplim, ↓reduceIte] at h
       cases h
     · intro n e h
-      rw [go_of_byte_some buf _ _ _ _ _ _ hlim b hbyte] at h
+      rw [go_unfold_byteAt_some buf _ _ _ _ _ _ hlim b hbyte] at h
       simp only [hv0, hv64, hgt, hplim, ↓reduceIte] at h
       cases h
   | case5 limit start p total fullAcc endOff curTarget? curAcc curLen segs hlim b hbyte v hv0 hv64 hgt hplim hread =>
@@ -419,13 +438,14 @@ private theorem goCached_equiv (buf : ByteArray) (cache : PtrCache) (hcache : Ca
     dsimp only [v] at hv0 hv64 hgt hplim hread
     constructor
     · intro n e cache' h
-      rw [goCached_of_byte_some buf _ _ _ _ _ _ _ _ _ _ _ hlim b hbyte] at h
+      rw [goCached_unfold_byteAt_some buf _ _ _ _ _ _ _ _ _ _ _ hlim b hbyte] at h
       simp only [hv0, hv64, hgt, hplim, hread, ↓reduceIte] at h
       cases h
     · intro n e h
-      rw [go_of_byte_some buf _ _ _ _ _ _ hlim b hbyte] at h
+      rw [go_unfold_byteAt_some buf _ _ _ _ _ _ hlim b hbyte] at h
       simp only [hv0, hv64, hgt, hplim, hread, ↓reduceIte] at h
       cases h
+  -- Valid label step: extend `fullAcc` and `curAcc` and apply the induction hypothesis.
   | case6 limit start p total fullAcc endOff curTarget? curAcc curLen segs hlim b hbyte v hv0 hv64 hgt hplim l hread stepLen ih =>
     intro hcur hsegs htot hfull hbound hlim_sz hstart_lim hstart_p
     dsimp only [v] at hv0 hv64 hgt hplim hread stepLen
@@ -465,12 +485,12 @@ private theorem goCached_equiv (buf : ByteArray) (cache : PtrCache) (hcache : Ca
     have hgc_step : goCached buf limit start p total fullAcc endOff curTarget? curAcc curLen segs cache =
         goCached buf limit start (p + stepLen) (total + stepLen) (l :: fullAcc) endOff
           curTarget? (l :: curAcc) (curLen + stepLen) segs cache := by
-      rw [goCached_of_byte_some buf _ _ _ _ _ _ _ _ _ _ _ hlim b hbyte]
+      rw [goCached_unfold_byteAt_some buf _ _ _ _ _ _ _ _ _ _ _ hlim b hbyte]
       simp only [hv0, hv64, hgt, hplim, hread, ↓reduceIte]
       simp only [stepLen, v]
     have hgo_step : go buf limit start p total fullAcc endOff =
         go buf limit start (p + stepLen) (total + stepLen) (l :: fullAcc) endOff := by
-      rw [go_of_byte_some buf _ _ _ _ _ _ hlim b hbyte]
+      rw [go_unfold_byteAt_some buf _ _ _ _ _ _ hlim b hbyte]
       simp only [hv0, hv64, hgt, hplim, hread, ↓reduceIte]
       simp only [stepLen, v, Nat.add_assoc]
     constructor
@@ -488,13 +508,14 @@ private theorem goCached_equiv (buf : ByteArray) (cache : PtrCache) (hcache : Ca
     dsimp only [v] at hv0 hv64 hv192
     constructor
     · intro n e cache' h
-      rw [goCached_of_byte_some buf _ _ _ _ _ _ _ _ _ _ _ hlim b hbyte] at h
+      rw [goCached_unfold_byteAt_some buf _ _ _ _ _ _ _ _ _ _ _ hlim b hbyte] at h
       simp only [hv0, hv64, hv192, hplim, hb2, ↓reduceIte] at h
       cases h
     · intro n e h
-      rw [go_of_byte_some buf _ _ _ _ _ _ hlim b hbyte] at h
+      rw [go_unfold_byteAt_some buf _ _ _ _ _ _ hlim b hbyte] at h
       simp only [hv0, hv64, hv192, hplim, hb2, ↓reduceIte] at h
       cases h
+  -- Cache hit passing `eTop ≤ limit'` and length budget: shift cached suffix via `go_shift` and unwind `segs`.
   | case8 limit start p total fullAcc endOff curTarget? curAcc curLen segs hlim b hbyte v hv0 hv64 hv192 hplim b2 hb2
       t ht limit' s sLen eTop hcache_t hcond =>
     intro hcur hsegs htot _ hbound hlim_sz hstart_lim hstart_p
@@ -517,7 +538,7 @@ private theorem goCached_equiv (buf : ByteArray) (cache : PtrCache) (hcache : Ca
       simpa using this
     have hgo_eq : go buf limit start p total fullAcc endOff =
         some (fullAcc.reverse ++ s, endOff.getD (p + 2)) := by
-      rw [go_of_byte_some buf _ _ _ _ _ _ hlim b hbyte]
+      rw [go_unfold_byteAt_some buf _ _ _ _ _ _ hlim b hbyte]
       simp only [hv0, hv64, hv192, hplim, hb2, ht, ↓reduceIte]
       exact hgo_shift
     cases hct : curTarget? with
@@ -527,7 +548,7 @@ private theorem goCached_equiv (buf : ByteArray) (cache : PtrCache) (hcache : Ca
       subst hnil
       have hgc_eq : goCached buf limit start p total fullAcc endOff none curAcc curLen [] cache =
           some (fullAcc.reverse ++ s, endOff.getD (p + 2), cache) := by
-        rw [goCached_of_byte_some buf _ _ _ _ _ _ _ _ _ _ _ hlim b hbyte]
+        rw [goCached_unfold_byteAt_some buf _ _ _ _ _ _ _ _ _ _ _ hlim b hbyte]
         simp only [hv0, hv64, hv192, hplim, hb2, ht, ↓reduceIte]
         rw [hcache_t]
         simp only [heTop_le, hlen_le, decide_true, Bool.and_self, ↓reduceIte, unwindPtrCache]
@@ -568,7 +589,7 @@ private theorem goCached_equiv (buf : ByteArray) (cache : PtrCache) (hcache : Ca
       have hgc_eq : goCached buf limit start p total fullAcc endOff (some tCur) curAcc curLen segs cache =
           some (fullAcc.reverse ++ s, endOff.getD (p + 2),
             unwindPtrCache ((tCur, curAcc, curLen, p + 2) :: segs) s sLen cache) := by
-        rw [goCached_of_byte_some buf _ _ _ _ _ _ _ _ _ _ _ hlim b hbyte]
+        rw [goCached_unfold_byteAt_some buf _ _ _ _ _ _ _ _ _ _ _ hlim b hbyte]
         simp only [hv0, hv64, hv192, hplim, hb2, ht, ↓reduceIte]
         rw [hcache_t]
         simp only [heTop_le, hlen_le, decide_true, Bool.and_self, ↓reduceIte]
@@ -583,6 +604,7 @@ private theorem goCached_equiv (buf : ByteArray) (cache : PtrCache) (hcache : Ca
         simp only [Option.some.injEq, Prod.mk.injEq] at h
         rcases h with ⟨rfl, rfl⟩
         exact ⟨_, hgc_eq, hcv⟩
+  -- Cache hit failing `eTop ≤ limit'` or length budget: show `go` must also return `none` by determinism.
   | case9 limit start p total fullAcc endOff curTarget? curAcc curLen segs hlim b hbyte v hv0 hv64 hv192 hplim b2 hb2
       t ht limit' s sLen eTop hcache_t hcond =>
     intro _ _ htot hfull hbound _ _ _
@@ -590,19 +612,19 @@ private theorem goCached_equiv (buf : ByteArray) (cache : PtrCache) (hcache : Ca
     dsimp only [limit'] at hcond
     rcases hcache _ s sLen eTop hcache_t with ⟨hdec_s, hsLen_eq, _, _⟩
     have hgc_eq : goCached buf limit start p total fullAcc endOff curTarget? curAcc curLen segs cache = none := by
-      rw [goCached_of_byte_some buf _ _ _ _ _ _ _ _ _ _ _ hlim b hbyte]
+      rw [goCached_unfold_byteAt_some buf _ _ _ _ _ _ _ _ _ _ _ hlim b hbyte]
       simp only [hv0, hv64, hv192, hplim, hb2, ht, ↓reduceIte]
       rw [hcache_t]
       simp only [hcond, Bool.false_eq_true, ↓reduceIte]
     constructor
     · intro n e cache' h; rw [hgc_eq] at h; cases h
     · intro n e h
-      rw [go_of_byte_some buf _ _ _ _ _ _ hlim b hbyte] at h
+      rw [go_unfold_byteAt_some buf _ _ _ _ _ _ hlim b hbyte] at h
       simp only [hv0, hv64, hv192, hplim, hb2, ht, ↓reduceIte] at h
       have hdec_go := go_to_DecodesAt buf (Nat.min limit start) t t total fullAcc (some (endOff.getD (p + 2))) n e
         htot hfull hbound h
       rcases hdec_go with ⟨tail, e0, hn_eq, _, hdec_tail⟩
-      have hdet := decodesAt_det_across_limits buf eTop (Nat.min limit start) t t s tail eTop e0 hdec_s hdec_tail
+      have hdet := decodesAt_deterministic_across_limits buf eTop (Nat.min limit start) t t s tail eTop e0 hdec_s hdec_tail
       rcases hdet with ⟨rfl, rfl⟩
       have heTop_le : eTop ≤ Nat.min limit start := decodesAt_end_le_limit buf (Nat.min limit start) t t s eTop hdec_tail
       have hvalid := go_valid buf (Nat.min limit start) t t total fullAcc (some (endOff.getD (p + 2))) n e htot hfull hbound h
@@ -614,6 +636,7 @@ private theorem goCached_equiv (buf : ByteArray) (cache : PtrCache) (hcache : Ca
         simp only [Bool.and_eq_true, decide_eq_true_eq]
         omega
       contradiction
+  -- Cache miss: push active run onto `segs`, open a new segment at `(t, [] , 0)`, and recurse.
   | case10 limit start p total fullAcc endOff curTarget? curAcc curLen segs hlim b hbyte v hv0 hv64 hv192 hplim b2 hb2
       t ht limit' endOffVal segs' hcache_t ih =>
     intro hcur hsegs htot hfull hbound hlim_sz hstart_lim hstart_p
@@ -658,13 +681,13 @@ private theorem goCached_equiv (buf : ByteArray) (cache : PtrCache) (hcache : Ca
     have hih := ih hcur' hsegs' htot hfull hbound hlim'_le ht_le_lim' (Nat.le_refl _)
     have hgc_step : goCached buf limit start p total fullAcc endOff curTarget? curAcc curLen segs cache =
         goCached buf limit' t t total fullAcc (some endOffVal) (some t) [] 0 segs' cache := by
-      rw [goCached_of_byte_some buf _ _ _ _ _ _ _ _ _ _ _ hlim b hbyte]
+      rw [goCached_unfold_byteAt_some buf _ _ _ _ _ _ _ _ _ _ _ hlim b hbyte]
       simp only [hv0, hv64, hv192, hplim, hb2, ht, ↓reduceIte]
       rw [hcache_t]
       rfl
     have hgo_step : go buf limit start p total fullAcc endOff =
         go buf limit' t t total fullAcc (some endOffVal) := by
-      rw [go_of_byte_some buf _ _ _ _ _ _ hlim b hbyte]
+      rw [go_unfold_byteAt_some buf _ _ _ _ _ _ hlim b hbyte]
       simp only [hv0, hv64, hv192, hplim, hb2, ht, ↓reduceIte]
       rfl
     constructor
@@ -682,11 +705,11 @@ private theorem goCached_equiv (buf : ByteArray) (cache : PtrCache) (hcache : Ca
     dsimp only [t, v] at hv0 hv64 hv192 ht
     constructor
     · intro n e cache' h
-      rw [goCached_of_byte_some buf _ _ _ _ _ _ _ _ _ _ _ hlim b hbyte] at h
+      rw [goCached_unfold_byteAt_some buf _ _ _ _ _ _ _ _ _ _ _ hlim b hbyte] at h
       simp only [hv0, hv64, hv192, hplim, hb2, ht, ↓reduceIte] at h
       cases h
     · intro n e h
-      rw [go_of_byte_some buf _ _ _ _ _ _ hlim b hbyte] at h
+      rw [go_unfold_byteAt_some buf _ _ _ _ _ _ hlim b hbyte] at h
       simp only [hv0, hv64, hv192, hplim, hb2, ht, ↓reduceIte] at h
       cases h
   | case12 limit start p total fullAcc endOff curTarget? curAcc curLen segs hlim b hbyte v hv0 hv64 hv192 hplim =>
@@ -694,11 +717,11 @@ private theorem goCached_equiv (buf : ByteArray) (cache : PtrCache) (hcache : Ca
     dsimp only [v] at hv0 hv64 hv192
     constructor
     · intro n e cache' h
-      rw [goCached_of_byte_some buf _ _ _ _ _ _ _ _ _ _ _ hlim b hbyte] at h
+      rw [goCached_unfold_byteAt_some buf _ _ _ _ _ _ _ _ _ _ _ hlim b hbyte] at h
       simp only [hv0, hv64, hv192, hplim, ↓reduceIte] at h
       cases h
     · intro n e h
-      rw [go_of_byte_some buf _ _ _ _ _ _ hlim b hbyte] at h
+      rw [go_unfold_byteAt_some buf _ _ _ _ _ _ hlim b hbyte] at h
       simp only [hv0, hv64, hv192, hplim, ↓reduceIte] at h
       cases h
   | case13 limit start p total fullAcc endOff curTarget? curAcc curLen segs hlim b hbyte v hv0 hv64 hv192 =>
@@ -706,19 +729,20 @@ private theorem goCached_equiv (buf : ByteArray) (cache : PtrCache) (hcache : Ca
     dsimp only [v] at hv0 hv64 hv192
     constructor
     · intro n e cache' h
-      rw [goCached_of_byte_some buf _ _ _ _ _ _ _ _ _ _ _ hlim b hbyte] at h
+      rw [goCached_unfold_byteAt_some buf _ _ _ _ _ _ _ _ _ _ _ hlim b hbyte] at h
       simp only [hv0, hv64, hv192, ↓reduceIte] at h
       cases h
     · intro n e h
-      rw [go_of_byte_some buf _ _ _ _ _ _ hlim b hbyte] at h
+      rw [go_unfold_byteAt_some buf _ _ _ _ _ _ hlim b hbyte] at h
       simp only [hv0, hv64, hv192, ↓reduceIte] at h
       cases h
   | case14 limit start p total fullAcc endOff curTarget? curAcc curLen segs hlim =>
     intro _ _ _ _ _ _ _ _
     constructor
-    · intro n e cache' h; rw [goCached_of_not_lt buf _ _ _ _ _ _ _ _ _ _ _ hlim] at h; cases h
-    · intro n e h; rw [go_of_not_lt buf _ _ _ _ _ _ hlim] at h; cases h
+    · intro n e cache' h; rw [goCached_none_of_p_ge_limit buf _ _ _ _ _ _ _ _ _ _ _ hlim] at h; cases h
+    · intro n e h; rw [go_none_of_p_ge_limit buf _ _ _ _ _ _ hlim] at h; cases h
 
+/-- Cached decoding matches `decodeName` in both directions and preserves `CacheValid`. -/
 theorem decodeNameCached_sound_complete (buf : ByteArray) (off : Nat) (cache : PtrCache)
     (hcache : CacheValid buf cache) :
     (∀ n e cache',
@@ -738,6 +762,7 @@ theorem decodeNameCached_sound_complete (buf : ByteArray) (off : Nat) (cache : P
       rw [decode_oob buf off (Nat.le_of_not_lt hoff)] at h
       cases h
 
+/-- Inductive specification of `k` valid DNS question entries starting at `off`. -/
 inductive ValidQuestions (buf : ByteArray) :
     Nat → Nat → List (Section × DomainName × Nat × Nat) → Nat → Prop where
   | zero (off : Nat) :
@@ -750,6 +775,7 @@ inductive ValidQuestions (buf : ByteArray) :
       ValidQuestions buf (p + 4) k rest endOff →
       ValidQuestions buf off (k + 1) ((Section.qd, name, qtype, qclass) :: rest) endOff
 
+/-- Inductive specification of `k` valid DNS resource records in section `sec` starting at `off`. -/
 inductive ValidRRs (sec : Section) (buf : ByteArray) :
     Nat → Nat → List (Section × DomainName × Nat × Nat) → Nat → Prop where
   | zero (off : Nat) :
@@ -764,6 +790,7 @@ inductive ValidRRs (sec : Section) (buf : ByteArray) :
       ValidRRs sec buf (p + 10 + rdlen) k rest endOff →
       ValidRRs sec buf off (k + 1) ((sec, name, rtype, rclass) :: rest) endOff
 
+/-- Relational specification of a DNS wire message ending exactly at `buf.size`. -/
 def ValidMessage (buf : ByteArray) (entries : List (Section × DomainName × Nat × Nat)) : Prop :=
   12 ≤ buf.size ∧
   ∃ qdCount anCount nsCount arCount p1 p2 p3 qds ans nss ars,
@@ -777,6 +804,8 @@ def ValidMessage (buf : ByteArray) (entries : List (Section × DomainName × Nat
     ValidRRs .ar buf p3 arCount ars buf.size ∧
     entries = qds ++ (ans ++ (nss ++ ars))
 
+-- Induction on `k` generalizing `off`, `cache`, and `acc`; threads `CacheValid` across
+-- question entries and emits `ValidQuestions` for the suffix `tail` from `off` onward.
 private theorem walkQuestionsAux_sound (buf : ByteArray) (k off : Nat) (cache : PtrCache)
     (acc : List (Section × DomainName × Nat × Nat))
     (entries : List (Section × DomainName × Nat × Nat)) (endOff : Nat) (cache' : PtrCache)
@@ -831,6 +860,8 @@ private theorem walkQuestionsAux_complete (buf : ByteArray) (k off : Nat)
     simp only [walkQuestionsAux, bind, Option.bind, hc1, hqt, hqc]
     simpa [List.append_assoc] using hwalk
 
+-- Induction on `k` generalizing `off`, `cache`, and `acc`; threads `CacheValid` across
+-- resource records, checks `p + 10 + rdlen ≤ buf.size`, and builds `ValidRRs` for `tail`.
 private theorem walkRRsAux_sound (sec : Section) (buf : ByteArray) (k off : Nat) (cache : PtrCache)
     (acc : List (Section × DomainName × Nat × Nat))
     (entries : List (Section × DomainName × Nat × Nat)) (endOff : Nat) (cache' : PtrCache)
@@ -899,6 +930,10 @@ private theorem cacheValid_empty (buf : ByteArray) :
   rw [Std.HashMap.getElem?_emptyWithCapacity] at hk
   cases hk
 
+-- Forward direction unpacks `parseMessage` step-by-step via `walkQuestionsAux_sound` and
+-- `walkRRsAux_sound`, ending with `endOff = buf.size`; backward direction feeds `ValidMessage`
+-- witnesses into `walkQuestionsAux_complete` and `walkRRsAux_complete`.
+/-- Exact equivalence between `parseMessage` and the relational spec `ValidMessage`. -/
 theorem parseMessage_iff_ValidMessage (buf : ByteArray) (entries : List (Section × DomainName × Nat × Nat)) :
     parseMessage buf = some entries ↔ ValidMessage buf entries := by
   constructor
@@ -982,7 +1017,7 @@ theorem parseMessage_iff_ValidMessage (buf : ByteArray) (entries : List (Section
     simp only [hnot, ↓reduceIte, bind, Option.bind, hqd, han, hns, har, hwq, hwa, hwn, hwr,
       bne_self_eq_false, Bool.false_eq_true, pure]
 
-private theorem u16At_lt (buf : ByteArray) (off v : Nat) :
+private theorem u16At_lt_65536 (buf : ByteArray) (off v : Nat) :
     u16At buf off = some v → v < 65536 := by
   intro h
   unfold u16At at h
@@ -1000,7 +1035,7 @@ private theorem u16At_lt (buf : ByteArray) (off v : Nat) :
       have := lo.toNat_lt
       omega
 
-private theorem validQuestions_props (buf : ByteArray) (off k : Nat)
+private theorem validQuestions_names_valid_and_fields_lt (buf : ByteArray) (off k : Nat)
     (entries : List (Section × DomainName × Nat × Nat)) (endOff : Nat)
     (hvq : ValidQuestions buf off k entries endOff) :
     ∀ e ∈ entries, Valid e.2.1 ∧ e.2.2.1 < 65536 ∧ e.2.2.2 < 65536 := by
@@ -1011,10 +1046,10 @@ private theorem validQuestions_props (buf : ByteArray) (off k : Nat)
     cases he with
     | head =>
       have hn : Valid name := decode_valid buf off name p ((decodeName_iff_Decodes buf off name p).mpr hdec)
-      exact ⟨hn, u16At_lt buf p qtype hqt, u16At_lt buf (p + 2) qclass hqc⟩
+      exact ⟨hn, u16At_lt_65536 buf p qtype hqt, u16At_lt_65536 buf (p + 2) qclass hqc⟩
     | tail _ hm => exact ih e hm
 
-private theorem validRRs_props (sec : Section) (buf : ByteArray) (off k : Nat)
+private theorem validRRs_names_valid_and_fields_lt (sec : Section) (buf : ByteArray) (off k : Nat)
     (entries : List (Section × DomainName × Nat × Nat)) (endOff : Nat)
     (hvrr : ValidRRs sec buf off k entries endOff) :
     ∀ e ∈ entries, Valid e.2.1 ∧ e.2.2.1 < 65536 ∧ e.2.2.2 < 65536 := by
@@ -1025,22 +1060,24 @@ private theorem validRRs_props (sec : Section) (buf : ByteArray) (off k : Nat)
     cases he with
     | head =>
       have hn : Valid name := decode_valid buf off name p ((decodeName_iff_Decodes buf off name p).mpr hdec)
-      exact ⟨hn, u16At_lt buf p rtype hrt, u16At_lt buf (p + 2) rclass hrc⟩
+      exact ⟨hn, u16At_lt_65536 buf p rtype hrt, u16At_lt_65536 buf (p + 2) rclass hrc⟩
     | tail _ hm => exact ih e hm
 
+/-- Every owner name returned by `parseMessage` satisfies `Valid`. -/
 theorem parseMessage_valid_names (buf : ByteArray) (entries : List (Section × DomainName × Nat × Nat)) :
     parseMessage buf = some entries → ∀ e ∈ entries, Valid e.2.1 := by
   intro h e he
   rcases (parseMessage_iff_ValidMessage buf entries).mp h with
     ⟨_, _, _, _, _, _, _, _, qds, ans, nss, ars, _, _, _, _, hvq, hva, hvn, hvr, rfl⟩
   rcases List.mem_append.mp he with hq | hrest
-  · exact (validQuestions_props buf _ _ _ _ hvq e hq).1
+  · exact (validQuestions_names_valid_and_fields_lt buf _ _ _ _ hvq e hq).1
   · rcases List.mem_append.mp hrest with ha | hrest2
-    · exact (validRRs_props .an buf _ _ _ _ hva e ha).1
+    · exact (validRRs_names_valid_and_fields_lt .an buf _ _ _ _ hva e ha).1
     · rcases List.mem_append.mp hrest2 with hn | hr
-      · exact (validRRs_props .ns buf _ _ _ _ hvn e hn).1
-      · exact (validRRs_props .ar buf _ _ _ _ hvr e hr).1
+      · exact (validRRs_names_valid_and_fields_lt .ns buf _ _ _ _ hvn e hn).1
+      · exact (validRRs_names_valid_and_fields_lt .ar buf _ _ _ _ hvr e hr).1
 
+/-- Every `rtype` and `rclass` returned by `parseMessage` is strictly less than 65536. -/
 theorem parseMessage_rtypes_rclasses_lt (buf : ByteArray)
     (entries : List (Section × DomainName × Nat × Nat)) :
     parseMessage buf = some entries →
@@ -1049,13 +1086,14 @@ theorem parseMessage_rtypes_rclasses_lt (buf : ByteArray)
   rcases (parseMessage_iff_ValidMessage buf entries).mp h with
     ⟨_, _, _, _, _, _, _, _, qds, ans, nss, ars, _, _, _, _, hvq, hva, hvn, hvr, rfl⟩
   rcases List.mem_append.mp he with hq | hrest
-  · exact (validQuestions_props buf _ _ _ _ hvq e hq).2
+  · exact (validQuestions_names_valid_and_fields_lt buf _ _ _ _ hvq e hq).2
   · rcases List.mem_append.mp hrest with ha | hrest2
-    · exact (validRRs_props .an buf _ _ _ _ hva e ha).2
+    · exact (validRRs_names_valid_and_fields_lt .an buf _ _ _ _ hva e ha).2
     · rcases List.mem_append.mp hrest2 with hn | hr
-      · exact (validRRs_props .ns buf _ _ _ _ hvn e hn).2
-      · exact (validRRs_props .ar buf _ _ _ _ hvr e hr).2
+      · exact (validRRs_names_valid_and_fields_lt .ns buf _ _ _ _ hvn e hn).2
+      · exact (validRRs_names_valid_and_fields_lt .ar buf _ _ _ _ hvr e hr).2
 
+/-- Messages shorter than the 12-byte DNS header are always rejected. -/
 theorem parseMessage_header_too_short (buf : ByteArray) :
     buf.size < 12 → parseMessage buf = none := by
   intro h
@@ -1164,7 +1202,7 @@ private theorem validRRs_prefix_agree (sec : Section) (b1 b2 : ByteArray) (off k
       (u16At_prefix_agree b1 b2 (p + 8) rdlen hagree hrd)
       (Nat.le_trans hbound hle) ih
 
-private theorem validQuestions_det (buf : ByteArray) (off k : Nat)
+private theorem validQuestions_deterministic (buf : ByteArray) (off k : Nat)
     (q1 q2 : List (Section × DomainName × Nat × Nat)) (e1 e2 : Nat)
     (h1 : ValidQuestions buf off k q1 e1) (h2 : ValidQuestions buf off k q2 e2) :
     q1 = q2 ∧ e1 = e2 := by
@@ -1173,14 +1211,14 @@ private theorem validQuestions_det (buf : ByteArray) (off k : Nat)
   | succ off k name p qtype qclass endOff rest hdec hqt hqc hrest ih =>
     cases h2 with
     | succ _ _ name2 p2 qtype2 qclass2 _ rest2 hdec2 hqt2 hqc2 hrest2 =>
-      have hdet := decodesAt_det_across_limits buf buf.size buf.size off off name name2 p p2 hdec hdec2
+      have hdet := decodesAt_deterministic_across_limits buf buf.size buf.size off off name name2 p p2 hdec hdec2
       rcases hdet with ⟨rfl, rfl⟩
       rw [hqt] at hqt2; cases hqt2
       rw [hqc] at hqc2; cases hqc2
       have hih := ih rest2 e2 hrest2
       exact ⟨congrArg _ hih.1, hih.2⟩
 
-private theorem validRRs_det (sec : Section) (buf : ByteArray) (off k : Nat)
+private theorem validRRs_deterministic (sec : Section) (buf : ByteArray) (off k : Nat)
     (r1 r2 : List (Section × DomainName × Nat × Nat)) (e1 e2 : Nat)
     (h1 : ValidRRs sec buf off k r1 e1) (h2 : ValidRRs sec buf off k r2 e2) :
     r1 = r2 ∧ e1 = e2 := by
@@ -1189,7 +1227,7 @@ private theorem validRRs_det (sec : Section) (buf : ByteArray) (off k : Nat)
   | succ off k name p rtype rclass rdlen endOff rest hdec hrt hrc hrd hbound hrest ih =>
     cases h2 with
     | succ _ _ name2 p2 rtype2 rclass2 rdlen2 _ rest2 hdec2 hrt2 hrc2 hrd2 hbound2 hrest2 =>
-      have hdet := decodesAt_det_across_limits buf buf.size buf.size off off name name2 p p2 hdec hdec2
+      have hdet := decodesAt_deterministic_across_limits buf buf.size buf.size off off name name2 p p2 hdec hdec2
       rcases hdet with ⟨rfl, rfl⟩
       rw [hrt] at hrt2; cases hrt2
       rw [hrc] at hrc2; cases hrc2
@@ -1197,6 +1235,10 @@ private theorem validRRs_det (sec : Section) (buf : ByteArray) (off k : Nat)
       have hih := ih rest2 e2 hrest2
       exact ⟨congrArg _ hih.1, hih.2⟩
 
+-- Proof by contradiction: lifts `ValidMessage` from `buf` onto `buf ++ extra` via prefix
+-- agreement, then determinism (`validQuestions_deterministic`, `validRRs_deterministic`) forces
+-- `buf.size = buf.size + extra.length`, contradicting `extra ≠ []`.
+/-- Appending any non-empty trailing bytes to a valid message causes `parseMessage` to reject it. -/
 theorem parseMessage_trailing_bytes (buf : ByteArray)
     (entries : List (Section × DomainName × Nat × Nat)) (extra : List UInt8) :
     parseMessage buf = some entries → extra ≠ [] →
@@ -1228,19 +1270,22 @@ theorem parseMessage_trailing_bytes (buf : ByteArray)
     have har_eq : arCount = ar2 := Option.some.inj ((u16At_prefix_agree buf b2 10 arCount hagree har).symm.trans har2)
     subst hqd_eq han_eq hns_eq har_eq
     have hvq1' := validQuestions_prefix_agree buf b2 12 qdCount qds p1 hle hagree hvq
-    rcases validQuestions_det b2 12 qdCount qds qds2 p1 p1' hvq1' hvq2 with ⟨_, hp1⟩
+    rcases validQuestions_deterministic b2 12 qdCount qds qds2 p1 p1' hvq1' hvq2 with ⟨_, hp1⟩
     subst hp1
     have hva1' := validRRs_prefix_agree .an buf b2 p1 anCount ans p2 hle hagree hva
-    rcases validRRs_det .an b2 p1 anCount ans ans2 p2 p2' hva1' hva2 with ⟨_, hp2⟩
+    rcases validRRs_deterministic .an b2 p1 anCount ans ans2 p2 p2' hva1' hva2 with ⟨_, hp2⟩
     subst hp2
     have hvn1' := validRRs_prefix_agree .ns buf b2 p2 nsCount nss p3 hle hagree hvn
-    rcases validRRs_det .ns b2 p2 nsCount nss nss2 p3 p3' hvn1' hvn2 with ⟨_, hp3⟩
+    rcases validRRs_deterministic .ns b2 p2 nsCount nss nss2 p3 p3' hvn1' hvn2 with ⟨_, hp3⟩
     subst hp3
     have hvr1' := validRRs_prefix_agree .ar buf b2 p3 arCount ars buf.size hle hagree hvr
-    rcases validRRs_det .ar b2 p3 arCount ars ars2 buf.size b2.size hvr1' hvr2 with ⟨_, hend⟩
+    rcases validRRs_deterministic .ar b2 p3 arCount ars ars2 buf.size b2.size hvr1' hvr2 with ⟨_, hend⟩
     have hex : 0 < extra.length := List.length_pos_iff.mpr hextra
     omega
 
+-- Case-splits on `k < 12` (header too short) vs `12 ≤ k < buf.size`: in the second branch,
+-- lifts a hypothetical `ValidMessage` on the `k`-byte prefix onto `buf` and derives `k = buf.size`.
+/-- Truncating a valid message to any strict prefix `k < buf.size` causes `parseMessage` to reject it. -/
 theorem parseMessage_truncated (buf : ByteArray)
     (entries : List (Section × DomainName × Nat × Nat)) (k : Nat) :
     parseMessage buf = some entries → k < buf.size →
@@ -1278,16 +1323,16 @@ theorem parseMessage_truncated (buf : ByteArray)
       have har_eq : ar1 = arCount := Option.some.inj ((u16At_prefix_agree b1 buf 10 ar1 hagree har1).symm.trans har)
       subst hqd_eq han_eq hns_eq har_eq
       have hvq1' := validQuestions_prefix_agree b1 buf 12 qd1 qds1 p1' hle hagree hvq1
-      rcases validQuestions_det buf 12 qd1 qds1 qds p1' p1 hvq1' hvq with ⟨_, hp1⟩
+      rcases validQuestions_deterministic buf 12 qd1 qds1 qds p1' p1 hvq1' hvq with ⟨_, hp1⟩
       subst hp1
       have hva1' := validRRs_prefix_agree .an b1 buf p1' an1 ans1 p2' hle hagree hva1
-      rcases validRRs_det .an buf p1' an1 ans1 ans p2' p2 hva1' hva with ⟨_, hp2⟩
+      rcases validRRs_deterministic .an buf p1' an1 ans1 ans p2' p2 hva1' hva with ⟨_, hp2⟩
       subst hp2
       have hvn1' := validRRs_prefix_agree .ns b1 buf p2' ns1 nss1 p3' hle hagree hvn1
-      rcases validRRs_det .ns buf p2' ns1 nss1 nss p3' p3 hvn1' hvn with ⟨_, hp3⟩
+      rcases validRRs_deterministic .ns buf p2' ns1 nss1 nss p3' p3 hvn1' hvn with ⟨_, hp3⟩
       subst hp3
       have hvr1' := validRRs_prefix_agree .ar b1 buf p3' ar1 ars1 b1.size hle hagree hvr1
-      rcases validRRs_det .ar buf p3' ar1 ars1 ars b1.size buf.size hvr1' hvr with ⟨_, hend⟩
+      rcases validRRs_deterministic .ar buf p3' ar1 ars1 ars b1.size buf.size hvr1' hvr with ⟨_, hend⟩
       omega
 
 end DnsCompress

@@ -1,3 +1,9 @@
+/-
+CLI entrypoint for `dnscompress` (`encode`, `decode`, `names`, `--stdin`, `--help`).
+Uses `partial` only for the unbounded stdin EOF loops; formatting logic lives in `DnsCompress.Cli`.
+Does not carry formal proofs; covered by subprocess tests in `tests/diff_name.py` and `tests/diff_message.py`.
+-/
+
 import DnsCompress
 
 open DnsCompress

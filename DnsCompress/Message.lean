@@ -1,3 +1,9 @@
+/-
+DNS message framing and owner-name walker (`parseMessage`) with pointer-target caching.
+Walks the 12-byte header and all four sections (`qd`, `an`, `ns`, `ar`), requiring exact buffer end.
+Does not decode names inside RDATA, validate RRTYPE RDATA syntax, or interpret EDNS0 OPT fields.
+-/
+
 import Std.Data.HashMap
 import DnsCompress.Name
 import DnsCompress.Codec
@@ -66,6 +72,7 @@ def goCached (buf : ByteArray) (limit start p total : Nat)
               let segs' := match curTarget? with
                 | some tCur => (tCur, curAcc, curLen, p + 2) :: segs
                 | none => segs
+              -- Re-check `eTop ≤ limit'` and remaining 255-byte budget so cached entries never bypass overlap or length rules.
               match cache[t]? with
               | some (s, sLen, eTop) =>
                 if eTop ≤ limit' && total + sLen + 1 ≤ 255 then
@@ -87,6 +94,7 @@ decreasing_by
     exact Prod.Lex.right _ (by omega)
   · exact Prod.Lex.left _ _ (by assumption)
 
+/-- Decode a domain name at `off`, caching resolved pointer targets in `cache`. -/
 def decodeNameCached (buf : ByteArray) (off : Nat) (cache : PtrCache) :
     Option (DomainName × Nat × PtrCache) :=
   goCached buf buf.size off off 0 [] none none [] 0 [] cache

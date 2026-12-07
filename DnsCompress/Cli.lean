@@ -1,3 +1,9 @@
+/-
+Pure CLI argument parsing, hex conversion, and output formatting for `dnscompress`.
+Handles single-shot and `--stdin` line formatting without performing `IO`.
+Does not perform formal proofs or process/stream I/O; covered by `Tests.lean` and Python tests.
+-/
+
 import DnsCompress.Name
 import DnsCompress.Codec
 import DnsCompress.Text
@@ -39,7 +45,7 @@ def parseDecChars (cs : List Char) (acc : Nat) : Option Nat :=
       parseDecChars rest (acc * 10 + (c.toNat - '0'.toNat))
     else none
 
-/-- Strict ASCII decimal natural number parser (rejects empty strings, signs, and underscores). -/
+-- Rejects empty strings, `+`/`-` signs, and `_` (which `String.toNat?` accepts).
 def parseDecNat? (s : String) : Option Nat :=
   match s.toList with
   | [] => none
@@ -65,7 +71,7 @@ def runNamesHex (hexStr : String) : Option (List String) := do
   let entries ← parseMessage buf
   pure (entries.map formatMessageEntry)
 
-/-- Strip a single trailing LF or CRLF line terminator without altering spaces or tabs. -/
+-- Strip only one trailing `\n` or `\r\n` so leading/trailing spaces still fail validation.
 def stripLineEnding (line : String) : String :=
   let s := if line.endsWith "\n" then (line.dropEnd 1).toString else line
   if s.endsWith "\r" then (s.dropEnd 1).toString else s

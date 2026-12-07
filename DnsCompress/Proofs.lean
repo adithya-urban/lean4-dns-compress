@@ -1,8 +1,16 @@
+/-
+Core wire-format domain name proofs (`decodeName`, `encodeName`, `DecodesAt`).
+Establishes bounds safety, output validity, uncompressed round-trip, pointer expansion,
+and exact equivalence between `decodeName` and the relational spec `Decodes`.
+Does not verify presentation-text escaping (`Text.lean`), message walking (`Message.lean`), or CLI I/O.
+-/
+
 import DnsCompress.Name
 import DnsCompress.Codec
 
 namespace DnsCompress
 
+/-- A successful byte read implies the index is within the buffer bounds. -/
 theorem byteAt_lt (buf : ByteArray) (i : Nat) (b : UInt8) :
     byteAt buf i = some b → i < buf.size := by
   intro h
@@ -24,7 +32,9 @@ theorem encodeLabel_none_of_invalid (l : Label) :
   · exfalso; apply h; omega
   · rfl
 
-private theorem encodeLabels_eq_raw (ls : DomainName) (enc : List UInt8) :
+-- Induction on `ls` generalizing `enc`; splits on `encodeLabel l` and `encodeLabels rest`
+-- to extract `LabelOk` for each label and the concatenated uncompressed wire bytes.
+private theorem encodeLabels_some_ok_and_bytes (ls : DomainName) (enc : List UInt8) :
     encodeLabels ls = some enc →
     (∀ l ∈ ls, LabelOk l) ∧ enc = ls.flatMap (fun l => UInt8.ofNat l.length :: l) := by
   induction ls generalizing enc with
@@ -72,7 +82,7 @@ theorem encodeName_none_of_invalid (n : DomainName) :
     cases henc : encodeLabels n with
     | none => rfl
     | some bs =>
-      have hlabs := (encodeLabels_eq_raw n bs henc).1
+      have hlabs := (encodeLabels_some_ok_and_bytes n bs henc).1
       exact absurd ⟨hlabs, hw⟩ h
   · simp [hw]
 
@@ -84,9 +94,10 @@ theorem encodeName_valid (n : DomainName) (bs : List UInt8) :
   · simp only [hw, ↓reduceIte] at h
     cases henc : encodeLabels n with
     | none => simp [henc] at h
-    | some enc => exact ⟨(encodeLabels_eq_raw n enc henc).1, hw⟩
+    | some enc => exact ⟨(encodeLabels_some_ok_and_bytes n enc henc).1, hw⟩
   · simp [hw] at h
 
+/-- Decoding at or past the end of the buffer always returns `none`. -/
 theorem decode_oob (buf : ByteArray) (off : Nat) :
     buf.size ≤ off → decodeName buf off = none := by
   intro h
@@ -121,6 +132,8 @@ theorem sumLens_reverse (n : DomainName) : sumLens n.reverse = sumLens n := by
   unfold sumLens
   rw [List.map_reverse, List.sum_reverse]
 
+-- Functional induction on `go` preserving `total = sumLens acc`, `LabelOk` on `acc`,
+-- and `total + 1 ≤ 255`; all six `none` branches close by contradiction.
 theorem go_valid (buf : ByteArray) (limit start p total : Nat) (acc : List Label)
     (endOff : Option Nat) (n : DomainName) (e : Nat)
     (htot : total = sumLens acc)
@@ -160,18 +173,21 @@ theorem go_valid (buf : ByteArray) (limit start p total : Nat) (acc : List Label
   · cases hgo
   · cases hgo
 
+/-- Any domain name returned by `decodeName` satisfies `Valid`. -/
 theorem decode_valid (buf : ByteArray) (off : Nat) (n : DomainName) (e : Nat) :
     decodeName buf off = some (n, e) → Valid n := by
   intro h
   exact go_valid buf buf.size off off 0 [] none n e rfl (fun _ hl => nomatch hl) (by omega) h
 
-private theorem getD_le (endOff : Option Nat) (q bound : Nat)
+private theorem option_getD_le (endOff : Option Nat) (q bound : Nat)
     (hend : ∀ x, endOff = some x → x ≤ bound) (hq : q ≤ bound) :
     endOff.getD q ≤ bound := by
   cases endOff with
   | none => exact hq
   | some x => exact hend x rfl
 
+-- Functional induction on `go` carrying `limit ≤ buf.size` and `endOff ≤ buf.size`;
+-- each terminating step uses `byteAt_lt` to bound `p + 1` or `p + 2` by `buf.size`.
 private theorem go_end_le (buf : ByteArray) (limit start p total : Nat) (acc : List Label)
     (endOff : Option Nat) (n : DomainName) (e : Nat)
     (hlim : limit ≤ buf.size)
@@ -182,7 +198,7 @@ private theorem go_end_le (buf : ByteArray) (limit start p total : Nat) (acc : L
   · simp only [Option.some.injEq, Prod.mk.injEq] at hgo
     rcases hgo with ⟨_, rfl⟩
     have hp := byteAt_lt buf _ _ ‹byteAt buf _ = some _›
-    exact getD_le _ _ _ hend (by omega)
+    exact option_getD_le _ _ _ hend (by omega)
   · contradiction
   · contradiction
   · contradiction
@@ -195,18 +211,19 @@ private theorem go_end_le (buf : ByteArray) (limit start p total : Nat) (acc : L
     simp only [Option.some.injEq] at hx
     subst hx
     have hp := byteAt_lt buf _ _ ‹byteAt buf (_ + 1) = some _›
-    exact getD_le _ _ _ hend (by omega)
+    exact option_getD_le _ _ _ hend (by omega)
   · cases hgo
   · cases hgo
   · cases hgo
   · cases hgo
 
+/-- Any consumed end offset returned by `decodeName` is at most `buf.size`. -/
 theorem decode_end_le (buf : ByteArray) (off : Nat) (n : DomainName) (e : Nat) :
     decodeName buf off = some (n, e) → e ≤ buf.size := by
   intro h
   exact go_end_le buf buf.size off off 0 [] none n e (Nat.le_refl _) (fun _ hx => nomatch hx) h
 
-private theorem byteAt_list (xs : List UInt8) (i : Nat) :
+private theorem byteAt_mk_list (xs : List UInt8) (i : Nat) :
     byteAt ⟨xs.toArray⟩ i = xs[i]? := by
   unfold byteAt
   by_cases h : i < xs.length
@@ -228,7 +245,7 @@ private theorem readBytes_slice (pre bs suf : List UInt8) :
   | cons b bs ih =>
     simp only [List.length_cons, readBytes_succ, bind, Option.bind]
     have hbyte : byteAt ⟨(pre ++ (b :: bs) ++ suf).toArray⟩ pre.length = some b := by
-      rw [byteAt_list, List.append_assoc, List.getElem?_append_right (Nat.le_refl _)]
+      rw [byteAt_mk_list, List.append_assoc, List.getElem?_append_right (Nat.le_refl _)]
       simp
     rw [hbyte]
     have hrest := ih (pre ++ [b])
@@ -241,7 +258,7 @@ private theorem readBytes_slice (pre bs suf : List UInt8) :
 private def encodeNameRaw (n : DomainName) : List UInt8 :=
   (n.flatMap (fun l => UInt8.ofNat l.length :: l)) ++ [0]
 
-private theorem encodeName_eq_raw (n : DomainName) (bs : List UInt8) :
+private theorem encodeName_some_valid_and_bytes (n : DomainName) (bs : List UInt8) :
     encodeName n = some bs → Valid n ∧ bs = encodeNameRaw n := by
   intro h
   unfold encodeName at h
@@ -251,7 +268,7 @@ private theorem encodeName_eq_raw (n : DomainName) (bs : List UInt8) :
     | none => simp [henc] at h
     | some enc =>
       simp only [henc, Option.some.injEq] at h
-      rcases encodeLabels_eq_raw n enc henc with ⟨hlabs, rfl⟩
+      rcases encodeLabels_some_ok_and_bytes n enc henc with ⟨hlabs, rfl⟩
       exact ⟨⟨hlabs, hw⟩, h.symm⟩
   · simp [hw] at h
 
@@ -266,7 +283,9 @@ private theorem encodeNameRaw_length (n : DomainName) :
     simp only [List.map_cons, List.sum_cons]
     omega
 
-private theorem go_encode (n : DomainName) (limit start : Nat) (pre suf : List UInt8)
+-- Induction on `n` generalizing `pre`, `acc`, and `total` so each label step can extend
+-- `pre` by the label's wire bytes and prepend `l` to `acc`.
+private theorem go_encodeNameRaw (n : DomainName) (limit start : Nat) (pre suf : List UInt8)
     (acc : List Label) (total : Nat)
     (hn : ∀ l ∈ n, LabelOk l)
     (htot : total = sumLens acc)
@@ -281,7 +300,7 @@ private theorem go_encode (n : DomainName) (limit start : Nat) (pre suf : List U
       have : 1 ≤ wireLen [] := by unfold wireLen; omega
       omega
     have hb : byteAt ⟨(pre ++ encodeNameRaw [] ++ suf).toArray⟩ pre.length = some 0 := by
-      rw [byteAt_list, encodeNameRaw, List.flatMap_nil, List.nil_append, List.append_assoc,
+      rw [byteAt_mk_list, encodeNameRaw, List.flatMap_nil, List.nil_append, List.append_assoc,
         List.getElem?_append_right (Nat.le_refl _)]
       simp
     simp only [hlt, ↓reduceIte]
@@ -307,7 +326,7 @@ private theorem go_encode (n : DomainName) (limit start : Nat) (pre suf : List U
     have hlt : pre.length < limit := by omega
     have hb : byteAt ⟨(pre ++ encodeNameRaw (l :: rest) ++ suf).toArray⟩ pre.length =
         some (UInt8.ofNat l.length) := by
-      rw [byteAt_list, encodeNameRaw, List.flatMap_cons, List.append_assoc,
+      rw [byteAt_mk_list, encodeNameRaw, List.flatMap_cons, List.append_assoc,
         List.append_assoc, List.getElem?_append_right (Nat.le_refl _)]
       simp
     have hread : readBytes ⟨(pre ++ encodeNameRaw (l :: rest) ++ suf).toArray⟩
@@ -347,11 +366,12 @@ private theorem go_encode (n : DomainName) (limit start : Nat) (pre suf : List U
       simp [pre', encodeNameRaw, List.append_assoc]
       omega
 
+/-- Uncompressed encoding and decoding round-trip with arbitrary prefix and suffix bytes. -/
 theorem roundtrip (n : DomainName) (bs : List UInt8) (h : encodeName n = some bs)
     (pre suf : List UInt8) :
     decodeName ⟨(pre ++ bs ++ suf).toArray⟩ pre.length =
       some (n, pre.length + bs.length) := by
-  rcases encodeName_eq_raw n bs h with ⟨hval, rfl⟩
+  rcases encodeName_some_valid_and_bytes n bs h with ⟨hval, rfl⟩
   unfold decodeName
   have hsz : (ByteArray.mk (pre ++ encodeNameRaw n ++ suf).toArray).size =
       pre.length + (encodeNameRaw n).length + suf.length := by
@@ -360,7 +380,7 @@ theorem roundtrip (n : DomainName) (bs : List UInt8) (h : encodeName n = some bs
   have hlim : pre.length + wireLen n ≤ (ByteArray.mk (pre ++ encodeNameRaw n ++ suf).toArray).size := by
     rw [hsz, encodeNameRaw_length]
     omega
-  simpa using go_encode n (ByteArray.mk (pre ++ encodeNameRaw n ++ suf).toArray).size
+  simpa using go_encodeNameRaw n (ByteArray.mk (pre ++ encodeNameRaw n ++ suf).toArray).size
     pre.length pre suf [] 0 hval.1 rfl (by simpa using hval.2) hlim
 
 theorem sumLens_append (a b : DomainName) :
@@ -392,7 +412,11 @@ private theorem go_endOff_some (buf : ByteArray) (limit start p total : Nat) (ac
   · cases hgo
   · cases hgo
 
-private theorem go_shift_gen (buf : ByteArray) (limit start p t0 : Nat) (acc0 : List Label)
+-- Functional induction on `go` at `(t0, acc0, eo0)` producing the suffix `tail` read from `p` onward.
+-- `acc0` and `eo0` are generalized so recursive label steps (`l :: acc0`) and pointer steps
+-- (`some (eo0.getD (p' + 2))`) match the induction hypothesis; `eo0 = none ∨ eo1.isSome` prevents
+-- dropping an already-latched end offset.
+private theorem go_shift_generalized (buf : ByteArray) (limit start p t0 : Nat) (acc0 : List Label)
     (eo0 : Option Nat) (n0 : DomainName) (e0 : Nat)
     (ht0 : t0 = sumLens acc0)
     (hgo : go buf limit start p t0 acc0 eo0 = some (n0, e0)) :
@@ -404,6 +428,7 @@ private theorem go_shift_gen (buf : ByteArray) (limit start p t0 : Nat) (acc0 : 
         go buf limit start p t1 acc1 eo1 = some (acc1.reverse ++ tail, eo1.getD e0) := by
   fun_induction go buf limit start p t0 acc0 eo0
   · contradiction
+  -- Root byte: empty tail, preserve latched end offset or `p + 1`.
   · rename_i hlim b hb v hv0
     simp only [Option.some.injEq, Prod.mk.injEq] at hgo
     rcases hgo with ⟨rfl, rfl⟩
@@ -428,6 +453,7 @@ private theorem go_shift_gen (buf : ByteArray) (limit start p t0 : Nat) (acc0 : 
   · contradiction
   · contradiction
   · contradiction
+  -- Label step: prepend `l` to the suffix and advance `t1`, `acc1`.
   · rename_i limit' start' p' t0' acc0' eo0' hlim b hb v hv0 hv64 hgt hplim l hread ih
     have hlen : l.length = b.toNat := readBytes_length buf (p' + 1) b.toNat l hread
     have hih := ih (by simp [sumLens, ht0, hlen]; omega) hgo
@@ -457,6 +483,7 @@ private theorem go_shift_gen (buf : ByteArray) (limit start p t0 : Nat) (acc0 : 
         dsimp only [v] at hrec
         simpa [List.append_assoc] using hrec
   · contradiction
+  -- Pointer step: latch `eo1.getD (p' + 2)` in the shifted recursive call.
   · rename_i limit' start' p' t0' acc0' eo0' hlim b hb v hv0 hv64 hv192 hplim b2 hb2 t ht ih
     have hih := ih ht0 hgo
     rcases hih with ⟨tail, hn0, hstep⟩
@@ -498,7 +525,7 @@ theorem go_shift (buf : ByteArray) (limit start p total : Nat) (acc : List Label
     (htot : total = sumLens acc)
     (hbound : total + sumLens s + 1 ≤ 255) :
     go buf limit start p total acc endOff = some (acc.reverse ++ s, endOff.getD e) := by
-  have hgen := go_shift_gen buf limit start p 0 [] none s e rfl h0
+  have hgen := go_shift_generalized buf limit start p 0 [] none s e rfl h0
   rcases hgen with ⟨tail, hs, hstep⟩
   simp only [List.reverse_nil, List.nil_append] at hs
   subst hs
@@ -536,7 +563,9 @@ private theorem flatMap_encodeLabel_length (ls : DomainName) :
     simp [sumLens, ih]
     omega
 
-private theorem go_labels (buf : ByteArray) (limit start p total : Nat) (acc ls : DomainName)
+-- Induction on `ls` generalizing `p`, `total`, and `acc`; splits `readBytes` into the next label
+-- and remaining bytes via `readBytes_split`, then steps `go` once per label.
+private theorem go_consume_labels (buf : ByteArray) (limit start p total : Nat) (acc ls : DomainName)
     (hls : ∀ l ∈ ls, LabelOk l)
     (htot : total = sumLens acc)
     (hbound : total + sumLens ls + 1 ≤ 255)
@@ -635,6 +664,7 @@ inductive DecodesAt (buf : ByteArray) : Nat → Nat → Nat → DomainName → N
       DecodesAt buf (Nat.min limit start) t t n e' →
       DecodesAt buf limit start p n (p + 2)
 
+/-- Relational specification of `decodeName` starting at `off` with initial `limit = buf.size`. -/
 def Decodes (buf : ByteArray) (off : Nat) (n : DomainName) (endOff : Nat) : Prop :=
   DecodesAt buf buf.size off off n endOff
 
@@ -665,6 +695,8 @@ theorem decodesAt_tighten_limit (buf : ByteArray) (L1 L2 start p : Nat)
     rw [hmin]
     exact hsub
 
+-- Functional induction on `go` extracting the unaccumulated suffix `tail` and outer end offset `e0`.
+-- Calls `go_valid` upfront so each `DecodesAt.label` step satisfies `wireLen ≤ 255`.
 theorem go_to_DecodesAt (buf : ByteArray) (limit start p total : Nat) (acc : List Label)
     (eo : Option Nat) (n : DomainName) (e : Nat)
     (htot : total = sumLens acc)
@@ -715,6 +747,8 @@ theorem go_to_DecodesAt (buf : ByteArray) (limit start p total : Nat) (acc : Lis
   · cases hgo
   · cases hgo
 
+-- Structural induction on `DecodesAt` generalizing `total`, `acc`, and `eo`, unfolding one `go`
+-- step per constructor and threading `acc.reverse` and `eo` through recursive calls.
 theorem decodesAt_to_go (buf : ByteArray) (limit start p : Nat) (tail : DomainName) (e0 : Nat)
     (hdec : DecodesAt buf limit start p tail e0) :
     ∀ (total : Nat) (acc : List Label) (eo : Option Nat),
@@ -786,6 +820,7 @@ theorem decodesAt_wireLen_le (buf : ByteArray) (limit start p : Nat)
   | label _ _ _ _ _ _ _ _ _ _ _ _ _ _ hwire _ => exact hwire
   | ptr _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ ih => exact ih
 
+/-- Exact equivalence between the total decoder `decodeName` and `Decodes`. -/
 theorem decodeName_iff_Decodes (buf : ByteArray) (off : Nat) (n : DomainName) (endOff : Nat) :
     decodeName buf off = some (n, endOff) ↔ Decodes buf off n endOff := by
   constructor
@@ -802,6 +837,10 @@ theorem decodeName_iff_Decodes (buf : ByteArray) (off : Nat) (n : DomainName) (e
     have hgo := decodesAt_to_go buf buf.size off off n endOff h 0 [] none rfl (by omega)
     simpa [decodeName] using hgo
 
+-- Splits the `sumLens ls + 2` read into labels `ls` and the 2-byte pointer, converts
+-- `decodeName buf t` to `DecodesAt` tightened to `limit = off` (via `e' ≤ off`), advances
+-- `go` over `ls` with `go_consume_labels`, and shifts the target result via `go_shift`.
+/-- Decoding a label run followed by a backward non-overlapping pointer concatenates prefix and suffix. -/
 theorem pointer_expand
     (buf : ByteArray) (off t : Nat) (ls s : DomainName) (lsEnc : List UInt8) (e' : Nat) :
     encodeLabels ls = some lsEnc →
@@ -814,7 +853,7 @@ theorem pointer_expand
     wireLen (ls ++ s) ≤ 255 →
     decodeName buf off = some (ls ++ s, off + sumLens ls + 2) := by
   intro henc ht_lt ht_14 hbytes hdec he'_le hlen
-  rcases encodeLabels_eq_raw ls lsEnc henc with ⟨hls, rfl⟩
+  rcases encodeLabels_some_ok_and_bytes ls lsEnc henc with ⟨hls, rfl⟩
   have hwire : sumLens ls + sumLens s + 1 ≤ 255 := by
     unfold wireLen at hlen
     rw [sumLens_append] at hlen
@@ -857,7 +896,7 @@ theorem pointer_expand
       have hgo_sub : go buf (Nat.min buf.size off) t t 0 [] none = some (s, e') :=
         decodesAt_to_go buf (Nat.min buf.size off) t t s e' hdec_tight 0 [] none rfl (by simpa using hwire_s)
       unfold decodeName
-      rw [go_labels buf buf.size off off 0 [] ls hls rfl (by omega) (by omega) hls_bytes]
+      rw [go_consume_labels buf buf.size off off 0 [] ls hls rfl (by omega) (by omega) hls_bytes]
       simp only [Nat.zero_add, List.append_nil]
       unfold go
       have hlt_lim : off + sumLens ls < buf.size := by omega
@@ -883,6 +922,7 @@ theorem pointer_expand
           (some (off + sumLens ls + 2)) s e' hgo_sub (by rw [sumLens_reverse]) hwire
         simpa [Nat.add_assoc] using hshift
 
+/-- Every successful `decodeName` strictly advances the consumed end offset (`off < e`). -/
 theorem decode_off_lt_end (buf : ByteArray) (off : Nat) (n : DomainName) (e : Nat) :
     decodeName buf off = some (n, e) → off < e := by
   intro h
@@ -912,6 +952,7 @@ theorem encodeName_complete (n : DomainName) :
   refine ⟨enc ++ [0], ?_⟩
   simp [encodeName, hwire, henc]
 
+/-- `encodeName` succeeds iff the domain name satisfies `Valid`. -/
 theorem encodeName_isSome_iff_Valid (n : DomainName) :
     (encodeName n).isSome = true ↔ Valid n := by
   constructor
@@ -923,6 +964,7 @@ theorem encodeName_isSome_iff_Valid (n : DomainName) :
     rcases encodeName_complete n h with ⟨bs, hbs⟩
     simp [hbs]
 
+/-- `encodeName` is injective on valid domain names. -/
 theorem encodeName_injective (n1 n2 : DomainName) (bs : List UInt8) :
     encodeName n1 = some bs → encodeName n2 = some bs → n1 = n2 := by
   intro h1 h2
@@ -932,6 +974,7 @@ theorem encodeName_injective (n1 n2 : DomainName) (bs : List UInt8) :
   simp only [Option.some.injEq, Prod.mk.injEq] at d2
   exact d2.1
 
+/-- Reserved label header bytes (`0x40..0xBF`) are rejected at `off`. -/
 theorem decode_none_of_reserved (buf : ByteArray) (off : Nat) (b : UInt8) :
     byteAt buf off = some b → 64 ≤ b.toNat → b.toNat < 192 → decodeName buf off = none := by
   intro hb h64 h192
