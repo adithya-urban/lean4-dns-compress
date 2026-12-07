@@ -5,45 +5,51 @@ on:
   pull_request:
 
 jobs:
-  build:
-    runs-on: ubuntu-latest
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: leanprover/lean-action@v1.7.1
         with:
           build: "false"
-      - name: Clean build and check axioms
+      - name: Clean build, forbidden tokens, and axiom check
+        shell: bash
         run: |
           set -euo pipefail
           lake clean
           lake build 2>&1 | tee build.log
-          if grep -qE "sorryAx|ofReduceBool|trustCompiler|declaration uses 'sorry'" build.log; then
-            echo "Forbidden axiom or sorry detected in build output"
-            exit 1
-          fi
-          for mod_file in DnsCompress/Proofs.lean DnsCompress/MessageProofs.lean; do
-            if ! grep -q "info: ${mod_file}:.*depends on axioms:" build.log; then
-              echo "Missing expected '#print axioms' output for ${mod_file}"
-              exit 1
-            fi
-          done
-          if grep "depends on axioms:" build.log | grep -qvE "depends on axioms: \[(propext|Classical\.choice|Quot\.sound|, )+\]$"; then
-            echo "Non-standard axiom detected in proof module"
-            exit 1
-          fi
           if grep -qE "^warning:|^(error|warning): " build.log; then
             echo "Compiler warning detected in build output"
             exit 1
           fi
-          if grep -rnE "\b(sorry|native_decide|axiom|partial|unsafe|implemented_by|extern|opaque)\b" DnsCompress/ DnsCompress.lean Tests.lean; then
-            echo "Forbidden keyword detected in library, proof modules, or tests"
+          if grep -rnE "\b(sorry|native_decide|axiom|partial|unsafe|implemented_by|extern|opaque)\b" DnsCompress/ DnsCompress.lean Tests.lean Audit.lean; then
+            echo "Forbidden keyword detected in library, proof modules, Audit, or tests"
             exit 1
           fi
           if grep -rnE "\b(sorry|native_decide|axiom|unsafe|implemented_by|extern|opaque)\b" Main.lean; then
             echo "Forbidden keyword detected in Main.lean"
             exit 1
           fi
+          lake env lean Audit.lean 2>&1 | tee audit.log
+          if grep -qE "sorryAx|ofReduceBool|trustCompiler|declaration uses 'sorry'" audit.log; then
+            echo "Forbidden axiom or sorry detected in Audit.lean output"
+            exit 1
+          fi
+          axiom_count=$(grep -c "depends on axioms:" audit.log)
+          if [ "$axiom_count" -ne 24 ]; then
+            echo "Expected 24 '#print axioms' lines in Audit.lean, got $axiom_count"
+            exit 1
+          fi
+          if grep "depends on axioms:" audit.log | grep -qvE "depends on axioms: \[(propext|Classical\.choice|Quot\.sound|, )+\]$"; then
+            echo "Non-standard axiom detected in Audit.lean"
+            exit 1
+          fi
       - name: Recheck proofs with leanchecker
+        shell: bash
         run: |
           set -euo pipefail
           for mod in DnsCompress.Name DnsCompress.Codec DnsCompress.Text DnsCompress.Message DnsCompress.Cli DnsCompress.Proofs DnsCompress.MessageProofs; do
@@ -53,12 +59,14 @@ jobs:
           echo "=== Running leanchecker --fresh on DnsCompress ==="
           lake env leanchecker --fresh -v DnsCompress
       - name: Run Lean unit tests
+        shell: bash
         run: lake exe dnscompress-tests
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
       - name: Run differential tests against dnspython
+        shell: bash
         run: |
-          pip install "dnspython==2.9.2"
+          python -m pip install "dnspython==2.9.2"
           python tests/diff_name.py
           python tests/diff_message.py
