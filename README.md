@@ -47,6 +47,8 @@ Requires Lean 4 `leanprover/lean4:v4.36.0` (via `elan`) and, for differential te
 
 ```sh
 lake clean && lake build
+# On Linux, raise the stack limit if needed when replaying the full DnsCompress umbrella target:
+ulimit -s unlimited
 lake env leanchecker DnsCompress.Proofs
 lake env leanchecker DnsCompress.TextProofs
 lake env leanchecker DnsCompress.MessageProofs

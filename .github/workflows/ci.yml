@@ -48,15 +48,12 @@ jobs:
       - name: Recheck proofs with leanchecker
         run: |
           set -euo pipefail
-          echo "ulimit -s = $(ulimit -s), nproc = $(nproc)"
-          free -m
-          for mod in DnsCompress.Proofs DnsCompress.TextProofs DnsCompress.MessageProofs DnsCompress.CliProofs; do
+          # Match Windows leanchecker's 100 MB stack reserve on Linux when replaying all modules under DnsCompress.
+          ulimit -s unlimited
+          for mod in DnsCompress.Proofs DnsCompress.TextProofs DnsCompress.MessageProofs DnsCompress.CliProofs DnsCompress; do
             echo "=== Running leanchecker on ${mod} ==="
             lake env leanchecker -v "${mod}"
           done
-          echo "=== Running leanchecker on DnsCompress with ulimit -s unlimited ==="
-          ulimit -s unlimited
-          stdbuf -oL -eL /usr/bin/time -v lake env leanchecker -v DnsCompress
       - name: Run Lean unit tests
         run: lake exe dnscompress-tests
       - uses: actions/setup-python@v5
