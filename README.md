@@ -52,7 +52,7 @@ qd www.example.com. 1 1
 an www.example.com. 1 1
 ```
 
-Single-shot commands exit `0` on success and `1` with `ERR` on invalid input; `decode --stdin` and `names --stdin` strip one trailing `\n` or `\r\n` per line and exit `0` at EOF.
+Single-shot commands exit `0` on success and `1` with `ERR` on invalid input; `decode` outputs `OK <consumed_bytes> <name>` where `<consumed_bytes>` is `endOff - off`. `decode --stdin` (`<offset> <hex>` per line) and `names --stdin` (`<hex>` per line) strip one trailing `\n` or `\r\n` per line and exit `0` at EOF; `names --stdin` appends `---` after each message's output lines (or after `ERR`).
 
 ## What is proved
 
@@ -60,7 +60,7 @@ Core wire codec (`DnsCompress/Proofs.lean`, re-checked via `Audit.lean` and `lea
 
 - Termination (`go` in `Codec.lean`): proved via lexicographic measure `(start, buf.size - p)` using `t < start`.
 - Bounds safety (`byteAt_lt`, `decode_oob`, `decode_off_lt_end`, `decode_end_le`): successful reads stay within `buf.size`, out-of-bounds offsets return `none`, and `off < endOff <= buf.size`.
-- Output and encoding invariants (`decode_valid`, `encodeName_isSome_iff_Valid`, `encodeName_injective`, `roundtrip`, `pointer_expand`): decoded names satisfy `Valid`, `encodeName` succeeds iff `Valid`, `encodeName` is injective, uncompressed round-trips preserve name and consumed length, and label runs followed by backward non-overlapping pointers (`e' <= off`) expand to `ls ++ s`.
+- Output and encoding invariants (`decode_valid`, `encodeName_isSome_iff_Valid`, `encodeName_injective`, `roundtrip`, `pointer_expand`, plus supporting `Audit.lean` lemmas `isValidBool_iff_Valid`, `encodeLabel_none_of_invalid`, `encodeName_none_of_invalid`, `encodeName_valid`, `encodeName_complete`): decoded names satisfy `Valid` (`1..63`-byte labels, `<= 255` wire bytes including trailing `0x00`), `encodeName` succeeds iff `Valid`, `encodeName` is injective, uncompressed round-trips preserve name and consumed length, and label runs followed by backward non-overlapping pointers (`e' <= off`) expand to `ls ++ s`.
 - Exact decoder equivalence (`decodeName_iff_Decodes`, `decode_none_of_reserved`): `decodeName buf off = some (n, endOff) ↔ Decodes buf off n endOff`, rejecting reserved label headers `0x40..0xBF`.
 
 Supporting message and cache proofs (`DnsCompress/MessageProofs.lean`):
@@ -70,14 +70,14 @@ Supporting message and cache proofs (`DnsCompress/MessageProofs.lean`):
 
 ## What is only tested
 
-- **Presentation text (`Text.lean`):** `Name.toText` and `Name.ofText?` are checked by `Tests.lean` (`33` passing Lean checks) and `tests/diff_name.py` (`328` `ofText?` cases and `257` `toText` byte-escaping cases against `dnspython`, `0` unexpected disagreements).
+- **Presentation text (`Text.lean`):** `Name.toText` (backslash-escaping `"`, `$`, `(`, `)`, `.`, `;`, `@`, `\` and using `\DDD` for bytes `< 0x21` or `> 0x7E`) and `Name.ofText?` are checked by `Tests.lean` (`33` passing Lean checks) and `tests/diff_name.py` (`328` `ofText?` cases and `257` `toText` byte-escaping cases against `dnspython`, `0` unexpected disagreements).
 - **Pure CLI logic (`Cli.lean`) and process I/O (`Main.lean`):** decimal/hex parsing, `--stdin` CRLF/blank/invalid-UTF-8 handling, exit codes, and `partial` EOF loops are checked by `Tests.lean` and `tests/diff_name.py` (`5,560` name cases + `21` CLI cases) / `tests/diff_message.py` (`50` valid + `2,384` malformed messages).
 - **Throughput and tail-call stack safety:** `65 KB` (`5,401` RRs), `8,000`-hop cross-RR cache chains, `13,000`-question messages, and `20,000`-item `readBytes`/`encodeLabels` calls are checked empirically in `Tests.lean` and `tests/diff_message.py`.
 
 ## Known differences from `dnspython` and the RFC
 
 - **Forward pointers:** rejected here (`t < start`) and in `dnspython` (`BadPointer`), stricter than permissive readings of RFC 1035 §4.1.4.
-- **Pointer hop depth:** accepted here up to `16,384` strictly backward hops (no fixed cap in RFC 1035), whereas `dnspython` raises `PointerChainTooLong` at hop 17.
+- **Pointer hop depth:** no fixed hop-count cap (bounded only by 14-bit backward targets `t < Nat.min start 16384`, so valid non-overlapping 2-byte pointers allow at most `8,193` hops), whereas `dnspython` raises `PointerChainTooLong` at hop 17.
 - **Overlapping pointer targets:** `limit` shrinks to `Nat.min limit start` on each jump (matching `dnspython`'s `restrict_end`); e.g. `05 41 41 41 c0 00 00 00` at offset `4` is rejected by both (`ERR` / `FormError`).
 - **Relative presentation names:** `Name.ofText?` requires a trailing dot and returns `none` otherwise (matching `dnspython` with `origin=None`).
 - **Duplicate RRs:** `parseMessage` returns one entry per wire RR, whereas `dnspython` deduplicates identical RRs within an `RRset`.
@@ -93,7 +93,11 @@ Supporting message and cache proofs (`DnsCompress/MessageProofs.lean`):
 
 ## AI-assistance disclosure
 
-Parts of this repository—including Lean code, proof scaffolding, test suites, and audit remediation—were developed with AI coding-assistant assistance. All formal claims are backed by the Lean 4 kernel (`v4.36.0`), `Audit.lean`, and `lake env leanchecker` across `Proofs`, `MessageProofs`, and `DnsCompress`, and runtime/CLI/text behavior is checked by `Tests.lean` and the `dnspython` differential test suites.
+This repository was implemented and proved with AI coding-assistant generation under the owner's architectural direction, scope constraints, and multi-round adversarial verification (differential fuzzing against `dnspython` and independent kernel re-checks). All formal claims are backed by the Lean 4 kernel (`v4.36.0`), `Audit.lean`, and `lake env leanchecker` across `Proofs`, `MessageProofs`, and `DnsCompress`, and runtime/CLI/text behavior is checked by `Tests.lean` and the `dnspython` differential test suites.
+
+## Reporting issues
+
+Open an issue at <https://github.com/adithya-urban/lean4-dns-compress/issues> with the command run, hex input, offset (if applicable), and observed vs. expected output.
 
 ## References
 
