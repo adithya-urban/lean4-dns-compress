@@ -47,13 +47,10 @@ Requires Lean 4 `leanprover/lean4:v4.36.0` (via `elan`) and, for differential te
 
 ```sh
 lake clean && lake build
-# On Linux, raise the stack limit if needed when replaying the full DnsCompress umbrella target:
-ulimit -s unlimited
-lake env leanchecker DnsCompress.Proofs
-lake env leanchecker DnsCompress.TextProofs
-lake env leanchecker DnsCompress.MessageProofs
-lake env leanchecker DnsCompress.CliProofs
-lake env leanchecker DnsCompress
+for mod in DnsCompress.Name DnsCompress.Codec DnsCompress.Text DnsCompress.Message DnsCompress.Cli DnsCompress.Proofs DnsCompress.TextProofs DnsCompress.MessageProofs DnsCompress.CliProofs; do
+  lake env leanchecker "$mod"
+done
+lake env leanchecker --fresh DnsCompress
 lake exe dnscompress-tests
 python tests/diff_name.py
 python tests/diff_message.py
