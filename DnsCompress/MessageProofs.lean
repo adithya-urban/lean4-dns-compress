@@ -1290,13 +1290,4 @@ theorem parseMessage_truncated (buf : ByteArray)
       rcases validRRs_det .ar buf p3' ar1 ars1 ars b1.size buf.size hvr1' hvr with ⟨_, hend⟩
       omega
 
-#print axioms CacheValid
-#print axioms decodeNameCached_sound_complete
-#print axioms parseMessage_iff_ValidMessage
-#print axioms parseMessage_valid_names
-#print axioms parseMessage_rtypes_rclasses_lt
-#print axioms parseMessage_header_too_short
-#print axioms parseMessage_trailing_bytes
-#print axioms parseMessage_truncated
-
 end DnsCompress

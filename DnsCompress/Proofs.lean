@@ -607,6 +607,10 @@ private theorem go_labels (buf : ByteArray) (limit start p total : Nat) (acc ls 
         simp only [hsum_cons, Nat.add_assoc, List.reverse_cons, List.append_assoc,
           List.cons_append, List.nil_append]
 
+/-- Declarative wire-name decoding specification (no hop cap; reserved headers 0x40..0xBF omitted).
+    - `root`: `0x00` byte at `p < limit` ends the label run and stops at `p + 1`.
+    - `label`: length byte `b` (`0 < b < 64`) at `p < limit` with `b` payload bytes in `p + 1 + b <= limit`, subject to `wireLen <= 255`.
+    - `ptr`: `b1 >= 192` + `b2` at `p + 1 < limit` encodes 14-bit target `t < start`, stops at `p + 2`, and tightens `limit` to `Nat.min limit start`. -/
 inductive DecodesAt (buf : ByteArray) : Nat → Nat → Nat → DomainName → Nat → Prop where
   | root (limit start p : Nat) :
       p < limit →
@@ -937,22 +941,5 @@ theorem decode_none_of_reserved (buf : ByteArray) (off : Nat) (b : UInt8) :
     rcases p with ⟨n, e⟩
     have hdec := (decodeName_iff_Decodes buf off n e).mp h
     cases hdec <;> (exfalso; rw [hb] at *; simp_all; try omega)
-
-#print axioms isValidBool_iff_Valid
-#print axioms encodeLabel_none_of_invalid
-#print axioms encodeName_none_of_invalid
-#print axioms encodeName_valid
-#print axioms encodeName_complete
-#print axioms encodeName_isSome_iff_Valid
-#print axioms encodeName_injective
-#print axioms byteAt_lt
-#print axioms decode_oob
-#print axioms decode_valid
-#print axioms decode_end_le
-#print axioms decode_off_lt_end
-#print axioms decode_none_of_reserved
-#print axioms roundtrip
-#print axioms pointer_expand
-#print axioms decodeName_iff_Decodes
 
 end DnsCompress
