@@ -16,16 +16,22 @@ jobs:
         run: |
           set -o pipefail
           lake build 2>&1 | tee build.log
-          if grep -qE "sorryAx|ofReduceBool|declaration uses 'sorry'" build.log; then
+          if grep -qE "sorryAx|ofReduceBool|trustCompiler|declaration uses 'sorry'" build.log; then
             echo "Forbidden axiom or sorry detected in build output"
             exit 1
           fi
-          if grep -rnE "\b(sorry|native_decide|axiom|partial|unsafe|implemented_by|extern|opaque)\b" DnsCompress/; then
-            echo "Forbidden keyword detected in DnsCompress/"
+          if grep -qE "^warning:|^(error|warning): " build.log; then
+            echo "Compiler warning detected in build output"
+            exit 1
+          fi
+          if grep -rnE "\b(sorry|native_decide|axiom|partial|unsafe|implemented_by|extern|opaque)\b" DnsCompress/ DnsCompress.lean Tests.lean; then
+            echo "Forbidden keyword detected in verified core or tests"
             exit 1
           fi
       - name: Recheck proofs with leanchecker
-        run: lake env leanchecker DnsCompress.Proofs
+        run: |
+          lake env leanchecker DnsCompress.Proofs
+          lake env leanchecker DnsCompress
       - name: Run Lean unit tests
         run: lake exe dnscompress-tests
       - uses: actions/setup-python@v5

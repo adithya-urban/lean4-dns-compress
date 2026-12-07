@@ -60,9 +60,6 @@ private def parseChars (cs : List Char) (cur : List UInt8) (acc : List Label) :
       parseChars rest (UInt8.ofNat c.toNat :: cur) acc
     else none
 
-private def isValidBool (n : DomainName) : Bool :=
-  n.all (fun l => 0 < l.length && l.length ≤ 63) && wireLen n ≤ 255
-
 /-- Parse DNS presentation text into a valid domain name. -/
 def ofText? (s : String) : Option DomainName :=
   if s == "." then some []

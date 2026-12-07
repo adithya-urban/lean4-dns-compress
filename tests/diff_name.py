@@ -20,7 +20,7 @@ def encode_ptr(target: int) -> bytes:
 
 def rand_label(rng: random.Random, min_len: int = 1, max_len: int = 15) -> bytes:
     n = rng.randint(min_len, max_len)
-    alphabet = b"abcdefghijklmnopqrstuvwxyz0123456789-._ \\"
+    alphabet = b'abcdefghijklmnopqrstuvwxyz0123456789-._ \\"();@$'
     return bytes(rng.choice(alphabet) for _ in range(n))
 
 
@@ -193,6 +193,18 @@ def make_cases(seed: int = 20260401) -> list[tuple[str, bytes, int, str, int | N
             pkt = base + encode_label(b"c") + encode_ptr(0)
         cases.append(("overlong", pkt, off, "ERR", None, "match"))
 
+    # 10. pointer target overlapping caller's start offset (must be ERR on both ours and dnspython)
+    for pad_len in range(1, 51):
+        # Target at 0 has a label whose payload crosses `off`, followed by a valid root at the end.
+        target_len = pad_len + 5
+        pkt = bytes([target_len]) + (b"x" * pad_len) + b"\x01a" + encode_ptr(0) + b"\x00"
+        off = pad_len + 1
+        cases.append(("pointer_overlap", pkt, off, "ERR", None, "match"))
+        # Multi-hop variant: off -> t1 -> t2 where t1's label run crosses off
+        pkt2 = b"\x01z\x00" + bytes([pad_len + 4]) + (b"y" * pad_len) + encode_ptr(0) + encode_ptr(3) + b"\x00"
+        off2 = 3 + 1 + pad_len + 2
+        cases.append(("pointer_overlap", pkt2, off2, "ERR", None, "match"))
+
     return cases
 
 
@@ -234,6 +246,8 @@ def test_of_text(rng: random.Random) -> int:
         ("relative_multi", r"a\.b.c"),
         ("escaped_dot_absolute", r"\.."),
     ]
+    for b in range(256):
+        samples.append((f"dec_all_256", f"\\{b:03d}."))
     for _ in range(30):
         labels = rand_name(rng, 1, 4)
         samples.append(("random_valid", dns.name.Name(labels + [b""]).to_text()))
@@ -268,6 +282,62 @@ def test_of_text(rng: random.Random) -> int:
     return unexpected
 
 
+def test_to_text_256() -> int:
+    """Differential test of Name.toText across all 256 single-byte values and special characters."""
+    pkts: list[tuple[str, bytes]] = []
+    for b in range(256):
+        pkts.append((f"byte_{b:02x}", bytes([1, b, 0])))
+    special = bytes([0x22, 0x24, 0x28, 0x29, 0x2E, 0x3B, 0x40, 0x5C, 0x20, 0x00, 0x7F, 0x80, 0xFF])
+    pkts.append(("all_specials", bytes([len(special)]) + special + b"\x00"))
+
+    stdin_lines = "\n".join(f"0 {to_hex(pkt)}" for _, pkt in pkts) + "\n"
+    out_lines = run_cli_stdin(["decode", "--stdin"], stdin_lines).splitlines()
+    if len(out_lines) != len(pkts):
+        print(f"UNEXPECTED [toText_256] line count: {len(out_lines)} != {len(pkts)}")
+        return 1
+
+    unexpected = 0
+    for (tag, pkt), actual in zip(pkts, out_lines):
+        dns_res = dnspython_decode(pkt, 0)
+        if actual != dns_res:
+            print(f"UNEXPECTED [toText_256/{tag}]: ours={actual!r}, dnspython={dns_res!r}")
+            unexpected += 1
+    print(f"toText 256-byte cases: {len(pkts)}, unexpected: {unexpected}")
+    return unexpected
+
+
+def test_single_shot_decode_cli() -> int:
+    """Test single-shot `dnscompress decode <offset> <hex>` CLI behavior."""
+    bin_cmd = find_binary()
+    cli_cases: list[tuple[str, list[str], int, str]] = [
+        ("root", ["decode", "0", "00"], 0, "OK 1 ."),
+        ("fqdn", ["decode", "0", "03777777076578616d706c6503636f6d00"], 0, "OK 17 www.example.com."),
+        ("offset_ptr", ["decode", "3", "016100026263c000"], 0, "OK 5 bc.a."),
+        ("policy_boundary", ["decode", "1", "00c000"], 0, "OK 2 ."),
+        ("forward_ptr", ["decode", "0", "c00200"], 1, "ERR"),
+        ("overlap_ptr", ["decode", "17", "0f" + "41" * 15 + "0503616263c000"], 1, "ERR"),
+        ("oob_off", ["decode", "5", "00"], 1, "ERR"),
+        ("truncated", ["decode", "0", "036162"], 1, "ERR"),
+        ("bad_offset", ["decode", "abc", "00"], 1, "ERR"),
+        ("bad_hex", ["decode", "0", "zz"], 1, "ERR"),
+        ("odd_hex", ["decode", "0", "0"], 1, "ERR"),
+        ("missing_arg", ["decode", "0"], 1, "ERR"),
+        ("help", ["--help"], 0, "usage:"),
+    ]
+    unexpected = 0
+    for tag, args, exp_rc, exp_out in cli_cases:
+        proc = subprocess.run(bin_cmd + args, capture_output=True, text=True, cwd=ROOT, check=False)
+        out = proc.stdout.strip()
+        ok = (proc.returncode == exp_rc) and (
+            out.startswith(exp_out) if exp_out == "usage:" else out == exp_out
+        )
+        if not ok:
+            print(f"UNEXPECTED [single_shot/{tag}] args={args}: rc={proc.returncode}, out={out!r}")
+            unexpected += 1
+    print(f"Single-shot CLI cases: {len(cli_cases)}, unexpected: {unexpected}")
+    return unexpected
+
+
 REQUIRED_MIN_COUNTS = {
     "valid": 500,
     "backward_ptr": 500,
@@ -280,6 +350,7 @@ REQUIRED_MIN_COUNTS = {
     "policy": 200,
     "reserved_type": 200,
     "overlong": 200,
+    "pointer_overlap": 10,
 }
 
 
@@ -296,6 +367,7 @@ def main() -> int:
     ok_count = 0
     err_count = 0
     nonzero_off_ok = 0
+    dns_checked = 0
     unexpected = 0
     for (cat, pkt, off, expected, exp_consumed, mode), actual in zip(cases, out_lines):
         counts[cat] = counts.get(cat, 0) + 1
@@ -321,11 +393,12 @@ def main() -> int:
             err_count += 1
 
         dns_res = dnspython_decode(pkt, off)
+        dns_checked += 1
         if mode == "policy_err":
-            # Our policy rejects forward pointers and same-run pointers (ERR),
-            # even when dnspython accepts them (OK).
-            if actual != "ERR":
-                print(f"UNEXPECTED [policy] off={off}: expected ERR, got {actual!r}")
+            # Our strict `t < start` policy rejects forward and same-run pointers (ERR),
+            # stricter than RFC 1035 wording (dnspython also rejects these with BadPointer).
+            if actual != "ERR" or dns_res != "ERR":
+                print(f"UNEXPECTED [policy] off={off}: ours={actual!r}, dnspython={dns_res!r}")
                 unexpected += 1
         elif mode == "deep_chain":
             # Chains > 16 hops exceed dnspython's PointerChainTooLong cap, so dnspython=ERR is allowed;
@@ -338,6 +411,10 @@ def main() -> int:
                 print(f"UNEXPECTED [{cat}] vs dnspython off={off}: ours={actual!r}, dnspython={dns_res!r}")
                 unexpected += 1
 
+    if dns_checked != len(cases):
+        print(f"UNEXPECTED: dnspython check ran on {dns_checked} != {len(cases)} cases")
+        unexpected += 1
+
     for req_cat, min_n in REQUIRED_MIN_COUNTS.items():
         if counts.get(req_cat, 0) < min_n:
             print(f"UNEXPECTED: category {req_cat!r} has {counts.get(req_cat, 0)} cases (< {min_n})")
@@ -347,6 +424,8 @@ def main() -> int:
         unexpected += 1
 
     unexpected += test_of_text(random.Random(20260403))
+    unexpected += test_to_text_256()
+    unexpected += test_single_shot_decode_cli()
 
     print(f"Total cases: {len(cases)}")
     for cat, n in sorted(counts.items()):

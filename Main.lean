@@ -109,9 +109,9 @@ def main (args : List String) : IO UInt32 := do
       pure 0
     | none => failErr
   | ["encode", text] =>
-    match Name.ofText? text with
-    | some name =>
-      IO.println (toHex (encodeName name))
+    match Name.ofText? text >>= encodeName with
+    | some wire =>
+      IO.println (toHex wire)
       pure 0
     | none => failErr
   | _ => failErr

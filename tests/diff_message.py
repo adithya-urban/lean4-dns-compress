@@ -274,6 +274,88 @@ def main() -> int:
         print(f"UNEXPECTED: 65 KB message took {elapsed:.3f}s (>= 5.0s limit)")
         return 1
     print(f"65 KB regression ({len(perf_wire)} B, 5401 RRs): {elapsed:.3f}s (< 5.0s)")
+
+    # Single-shot `names <hex>` CLI tests (valid and malformed)
+    valid_sample = wires[0]
+    exp_sample = expected_entries(msgs[0])
+    single_valid = subprocess.run(
+        find_binary() + ["names", to_hex(valid_sample)],
+        capture_output=True,
+        text=True,
+        cwd=ROOT,
+        check=False,
+    )
+    if single_valid.returncode != 0:
+        print(f"UNEXPECTED [single_shot/names valid]: rc={single_valid.returncode}")
+        return 1
+    got_single = []
+    for line in single_valid.stdout.splitlines():
+        sec, text, rtype, rclass = line.split(" ", 3)
+        got_single.append((sec, text, int(rtype), int(rclass)))
+    if sorted(got_single) != exp_sample:
+        print("UNEXPECTED [single_shot/names valid]: entries mismatch")
+        return 1
+
+    for tag, args in [
+        ("trailing_junk", ["names", to_hex(valid_sample + b"\x00")]),
+        ("overcount_hdr", ["names", "00010000ffffffffffffffff"]),
+        ("bad_hex", ["names", "zz"]),
+        ("odd_hex", ["names", "0"]),
+        ("missing_arg", ["names"]),
+    ]:
+        p = subprocess.run(find_binary() + args, capture_output=True, text=True, cwd=ROOT, check=False)
+        if p.returncode != 1 or p.stdout.strip() != "ERR":
+            print(f"UNEXPECTED [single_shot/names {tag}]: rc={p.returncode}, out={p.stdout!r}")
+            return 1
+
+    # Cross-RR repeated deep pointer chain (~8,000 hops embedded in RR0 RDATA, ~4,000 RRs pointing across the chain)
+    chain_rdata = bytearray([0x00])
+    ptr_offsets = [23]
+    for _ in range(8000):
+        cur = 23 + len(chain_rdata)
+        prev = ptr_offsets[-1]
+        chain_rdata.extend([0xC0 | (prev >> 8), prev & 0xFF])
+        ptr_offsets.append(cur)
+    rr0 = (
+        b"\x00"
+        + (16).to_bytes(2, "big")
+        + (1).to_bytes(2, "big")
+        + (60).to_bytes(4, "big")
+        + len(chain_rdata).to_bytes(2, "big")
+        + bytes(chain_rdata)
+    )
+    n_extra = 4000
+    extra_rrs = bytearray()
+    for i in range(n_extra):
+        t = ptr_offsets[-(1 + (i % 500))]
+        extra_rrs.extend(bytes([0xC0 | (t >> 8), t & 0xFF, 0, 1, 0, 1, 0, 0, 0, 60, 0, 0]))
+    cross_hdr = bytes([0x12, 0x34, 0x81, 0x80, 0, 0]) + (1 + n_extra).to_bytes(2, "big") + bytes(4)
+    cross_wire = cross_hdr + rr0 + bytes(extra_rrs)
+    t0 = time.perf_counter()
+    cross_blocks = parse_cli_blocks(run_cli_stdin(["names", "--stdin"], to_hex(cross_wire) + "\n"))
+    cross_elapsed = time.perf_counter() - t0
+    expected_cross = sorted([("an", ".", 16, 1)] + [("an", ".", 1, 1)] * n_extra)
+    if len(cross_blocks) != 1 or cross_blocks[0] != expected_cross:
+        print("UNEXPECTED: cross-RR 8000-hop chain mismatch")
+        return 1
+    if cross_elapsed >= 5.0:
+        print(f"UNEXPECTED: cross-RR 8000-hop chain took {cross_elapsed:.3f}s (>= 5.0s limit)")
+        return 1
+    print(f"Cross-RR 8000-hop ({len(cross_wire)} B, {1 + n_extra} RRs): {cross_elapsed:.3f}s (< 5.0s)")
+
+    # Large question count (13,000 empty-owner questions) vs dnspython
+    qd_cnt = 13000
+    qd_wire = (
+        bytes([0x12, 0x34, 0x01, 0x00])
+        + qd_cnt.to_bytes(2, "big")
+        + bytes(6)
+        + (b"\x00\x00\x01\x00\x01" * qd_cnt)
+    )
+    qd_msg = dns.message.from_wire(qd_wire)
+    qd_blocks = parse_cli_blocks(run_cli_stdin(["names", "--stdin"], to_hex(qd_wire) + "\n"))
+    if len(qd_blocks) != 1 or qd_blocks[0] != expected_entries(qd_msg):
+        print("UNEXPECTED: 13,000-question message mismatch")
+        return 1
     return 0
 
 

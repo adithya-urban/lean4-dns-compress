@@ -38,7 +38,7 @@ private def testMessage : ByteArray :=
   let hdr : List UInt8 :=
     [0x12, 0x34, 0x81, 0x80, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01]
   -- Offset 12: QD www.example.com. type A(1) class IN(1)
-  let qdName := encodeName [strBytes "www", strBytes "example", strBytes "com"]
+  let qdName := (encodeName [strBytes "www", strBytes "example", strBytes "com"]).getD []
   let qdMeta : List UInt8 := [0x00, 0x01, 0x00, 0x01]
   -- AN: ptr to 12 (0xC0 0x0C), type A(1), class IN(1), ttl=60, rdlen=4, rdata=1.2.3.4
   let anRR : List UInt8 :=
@@ -85,14 +85,37 @@ def main : IO UInt32 := do
   let expOver255 := ⟨(base255 ++ [1, 0x63, 0xC0, 0]).toArray⟩
   let r14 ← check "over_255_pointer_expanded" (decodeName expOver255 255 |>.isNone)
 
-  -- toText / ofText? round trip with dots, backslashes, spaces, and bytes >= 0x80
+  -- toText / ofText? round trip and exact formatting with dots, backslashes, spaces, specials, and all 256 bytes
   let special : DomainName :=
     [ [0x61, 0x2E, 0x62]
     , [0x5C, 0x20, 0x80, 0xFF]
     , [0x22, 0x28, 0x29, 0x3B, 0x40, 0x24]
     ]
   let txt := Name.toText special
-  let r15 ← check "text_roundtrip_special" (Name.ofText? txt == some special)
+  let r15 ← check "text_roundtrip_special"
+    (txt == "a\\.b.\\\\\\032\\128\\255.\\\"\\(\\)\\;\\@\\$." &&
+     Name.ofText? txt == some special &&
+     (List.range 256).all (fun b =>
+       let lab : Label := [UInt8.ofNat b]
+       Name.ofText? (Name.toText [lab]) == some [lab]))
+
+  let r15c ← check "encode_validation"
+    ((encodeLabel [] |>.isNone) &&
+     (encodeLabel (List.replicate 64 0x61) |>.isNone) &&
+     (encodeLabel (List.replicate 63 0x61) |>.isSome) &&
+     (encodeName [[], [0x61]] |>.isNone) &&
+     (encodeName [List.replicate 64 0x61] |>.isNone) &&
+     (encodeName [List.replicate 63 0x61, List.replicate 63 0x61,
+                  List.replicate 63 0x61, List.replicate 63 0x61] |>.isNone) &&
+     (encodeName [List.replicate 63 0x61, List.replicate 63 0x61,
+                  List.replicate 63 0x61, List.replicate 61 0x61] |>.isSome))
+
+  -- Pointer target label run overlapping caller's start offset must be rejected
+  let overlapBuf : ByteArray :=
+    ⟨#[0x0F] ++ (List.replicate 15 0x41).toArray ++ #[0x05, 0x03, 0x61, 0x62, 0x63, 0xC0, 0x00]⟩
+  let r15d ← check "pointer_target_overlap"
+    ((decodeName overlapBuf 17 |>.isNone) &&
+     (decodeName ⟨#[1, 0x61, 0, 1, 0x62, 0xC0, 0]⟩ 3 == some ([[0x62], [0x61]], 7)))
 
   let r15b ← check "text_rejects_relative"
     ((Name.ofText? "a" |>.isNone) &&
@@ -121,5 +144,14 @@ def main : IO UInt32 := do
   let rdlenPastBytes := testMessage.data.set! (testMessage.size - 17) 0x11
   let r20 ← check "message_rdlength_past_end" (parseMessage ⟨rdlenPastBytes⟩ |>.isNone)
 
-  let all := [r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11, r12, r13, r14, r15, r15b, r16, r17, r18, r19, r20]
+  -- Large question count (13,000 empty-owner questions) tests tail-recursive walkQuestions
+  let qdCount13k : Nat := 13000
+  let qdHdr13k : List UInt8 := [0x12, 0x34, 0x01, 0x00, 0x32, 0xC8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
+  let qdEntry : Array UInt8 := #[0, 0, 1, 0, 1]
+  let qdBody13k := (List.range qdCount13k).foldl (fun (acc : Array UInt8) _ => acc ++ qdEntry) qdHdr13k.toArray
+  let r21 ← check "message_13k_questions" (match parseMessage ⟨qdBody13k⟩ with
+    | some entries => entries.length == qdCount13k
+    | none => false)
+
+  let all := [r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11, r12, r13, r14, r15, r15b, r15c, r15d, r16, r17, r18, r19, r20, r21]
   if all.all id then pure 0 else pure 1

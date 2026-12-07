@@ -38,27 +38,27 @@ an www.example.com. 1 1
 | Bounds safety (`byteAt_lt`, `decode_oob` only; mid-name truncation is tested, not proved) | Proved | `DnsCompress/Proofs.lean` (`byteAt_lt`, `decode_oob`) |
 | Validity of decoded names (for `some` outputs) | Proved | `DnsCompress/Proofs.lean` (`decode_valid`) |
 | Bytes-consumed bound (`e ≤ buf.size` only) | Proved | `DnsCompress/Proofs.lean` (`decode_end_le`) |
-| Uncompressed round trip (for `Valid` names) | Proved | `DnsCompress/Proofs.lean` (`roundtrip`) |
-| Pointer expansion (single label-run + pointer step) | Proved | `DnsCompress/Proofs.lean` (`pointer_expand`) |
-| Exact decoder soundness and completeness (`↔ Decodes`, covering reserved types `0x40..0xBF`, `t < start`, truncation, and `wireLen ≤ 255`) | Proved | `DnsCompress/Proofs.lean` (`DecodesAt`, `Decodes`, `decodeName_iff_Decodes`) |
+| Uncompressed round trip (for `encodeName n = some bs`, i.e., `Valid n`) | Proved | `DnsCompress/Proofs.lean` (`roundtrip`, `encodeName_valid`, `encodeName_none_of_invalid`) |
+| Pointer expansion (single label-run + non-overlapping pointer step) | Proved | `DnsCompress/Proofs.lean` (`pointer_expand`) |
+| Exact decoder soundness and completeness (`↔ Decodes`, covering reserved types `0x40..0xBF`, `t < start`, non-overlapping targets, truncation, and `wireLen ≤ 255`) | Proved | `DnsCompress/Proofs.lean` (`DecodesAt`, `Decodes`, `decodeName_iff_Decodes`) |
 | Text format (`toText` / `ofText?`) | Tested, not proved | `Tests.lean`, `tests/diff_name.py` |
 | Message owner-name walker | Tested, not proved | `Tests.lean`, `tests/diff_message.py` |
 
 ## Pointer policy
 
-The decoder (`go` in `DnsCompress/Codec.lean`) tracks `start`, the starting offset of the current label run, and requires every compression pointer target `t` to satisfy `t < start`. Requiring only `t < pointer_offset` would allow a label run that walks forward into its own pointer to loop indefinitely. Rejecting `t >= start` eliminates cycles and forward pointers and gives the lexicographic termination measure `(start, buf.size - p)`. Some decoders accept forward pointers, so this rule is stricter than the wording of RFC 1035.
+The decoder (`go` in `DnsCompress/Codec.lean`) tracks `start`, the starting offset of the current label run, and `limit`, the exclusive upper bound on label-run reads (initialized to `buf.size` and tightened to `Nat.min limit start` on each jump, matching `dnspython`'s `restrict_end`). Every compression pointer target `t` must satisfy `t < start`, and its target label run must remain strictly below `limit`. Requiring only `t < pointer_offset` would allow a label run to walk forward into its own pointer and loop indefinitely; tightening `limit` prevents target label runs from overlapping earlier name segments. Rejecting `t >= start` eliminates cycles and forward pointers and gives the lexicographic termination measure `(start, buf.size - p)`. Some decoders accept forward pointers, so this rule is stricter than the wording of RFC 1035.
 
 ## Trusted base
 
-Proofs are checked by the Lean 4 kernel (`v4.36.0`) and depend only on the standard axioms (`propext`, `Classical.choice`, `Quot.sound`). Lean's compiler, C code generator, and runtime are not verified. The formal specifications reflect my reading of RFC 1035 §4.1.4. `Text.lean`, `Message.lean`, and `Main.lean` are unverified; tests provide evidence on sampled inputs and are not proofs.
+Proofs are checked by the Lean 4 kernel (`v4.36.0`) and depend only on the standard axioms (`propext`, `Classical.choice`, `Quot.sound`). Lean's compiler, C code generator, and runtime (as well as `Std.Data.HashMap`, used in unverified `Message.lean`) are not verified. The formal specifications reflect my reading of RFC 1035 §4.1.4. `Text.lean`, `Message.lean`, `Main.lean`, and `Tests.lean` are unverified; tests provide evidence on sampled inputs and are not proofs.
 
 ## Not covered
 
-- Compressing encoder (`encodeName` emits uncompressed wire format only)
+- Compressing encoder (`encodeName` validates `Valid` names and emits uncompressed wire format only)
 - Names embedded inside RR RDATA (only owner names are decoded)
 - EDNS0 / OPT records and extended label types (`0x40`, `0x80`)
 - Pointer chains over 16 hops are accepted (strictly decreasing chains are decoded; `dnspython` rejects chains > 16 hops with `PointerChainTooLong`)
-- No hop or step budget across a message (`parseMessage` has no pointer memoization or cross-RR step limit)
+- No hop or step budget across a message (`parseMessage` memoizes pointer targets per message and walks sections tail-recursively, without an explicit hop-count cap)
 - ASCII-only text (`Name.ofText?` requires a trailing dot like `dnspython` with `origin=None`, and rejects non-ASCII characters without IDNA/Punycode)
 - No case-insensitive DNS name comparison
 - Structured error reasons (failures return `none` / `ERR`)
