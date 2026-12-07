@@ -175,6 +175,23 @@ def make_negative_cases(rng: random.Random, valid_wires: list[bytes]) -> list[tu
         bad[rdlen_pos : rdlen_pos + 2] = (4 + delta).to_bytes(2, "big")
         neg.append(("rdlength_past_end", bytes(bad)))
 
+    # 5. Malformed owner names inside AN / NS / AR sections (reserved tag, forward ptr, >255 expanded, overlap)
+    q_ok = b"\x03www\x07example\x03com\x00\x00\x01\x00\x01"
+    rr_tail = b"\x00\x01\x00\x01\x00\x00\x00\x3c\x00\x00"
+    for sec_idx, sec_tag in ((6, "an"), (8, "ns"), (10, "ar")):
+        h = bytearray([0x12, 0x34, 0x81, 0x80, 0, 1, 0, 0, 0, 0, 0, 0])
+        h[sec_idx : sec_idx + 2] = (1).to_bytes(2, "big")
+        neg.append((f"bad_owner_{sec_tag}_reserved", bytes(h) + q_ok + b"\x40\x00" + rr_tail))
+        neg.append((f"bad_owner_{sec_tag}_fwd_ptr", bytes(h) + q_ok + b"\xC0\xFE" + rr_tail))
+
+    h_an = bytes([0x12, 0x34, 0x81, 0x80, 0, 1, 0, 1, 0, 0, 0, 0])
+    q_63x3 = b"".join(bytes([63]) + b"a" * 63 for _ in range(3)) + b"\x00\x00\x01\x00\x01"
+    an_over255_owner = bytes([63]) + b"b" * 63 + b"\xC0\x0C"
+    neg.append(("bad_owner_an_over255", h_an + q_63x3 + an_over255_owner + rr_tail))
+
+    q_overlap = bytes([15]) + b"A" * 15 + b"\x05\x03abc\xC0\x0C\x00\x01\x00\x01"
+    neg.append(("bad_owner_an_overlap", h_an + q_overlap + b"\xC0\x1D" + rr_tail))
+
     return neg
 
 
@@ -275,25 +292,85 @@ def main() -> int:
         return 1
     print(f"65 KB regression ({len(perf_wire)} B, 5401 RRs): {elapsed:.3f}s (< 5.0s)")
 
-    # Single-shot `names <hex>` CLI tests (valid and malformed)
+    # Structured positive edge cases: empty sections, multi-question, cross-section compression, RDATA 0xC0 0x00, max-length names
+    edge_wires: list[tuple[str, bytes]] = [
+        ("empty_all_sections", bytes([0x12, 0x34, 0x81, 0x80]) + bytes(8)),
+        ("only_an_no_qd", bytes([0x12, 0x34, 0x81, 0x80, 0, 0, 0, 1, 0, 0, 0, 0]) + b"\x03foo\x00\x00\x01\x00\x01\x00\x00\x00\x3c\x00\x04\x01\x02\x03\x04"),
+        (
+            "multi_q_cross_sec_rdata_ptr",
+            bytes([0xAA, 0xBB, 0x81, 0x80, 0, 3, 0, 1, 0, 1, 0, 1])
+            + b"\x03www\x07example\x03com\x00\x00\x01\x00\x01"
+            + b"\x03sub\xC0\x0C\x00\x1c\x00\x01"
+            + b"\x04mail\xC0\x10\x00\x0f\x00\x01"
+            + b"\xC0\x21\xff\x00\x00\x01\x00\x00\x00\x00\x00\x02\xC0\x00"  # AN at 54, private rrtype 65280 with 0xC000 RDATA
+            + b"\xC0\x2B\xff\x01\x00\x01\x00\x00\x00\x00\x00\x00"  # NS at 68, private rrtype 65281 with zero rdlen
+            + b"\x04edge\xC0\x36\x00\x01\x00\x01\x00\x00\x00\x3c\x00\x04\x01\x02\x03\x04",  # AR pointing into AN
+        ),
+        (
+            "max_127_labels_qd_an",
+            bytes([0x00, 0x02, 0x81, 0x80, 0, 1, 0, 1, 0, 0, 0, 0])
+            + (b"\x01a" * 127 + b"\x00")
+            + b"\x00\x01\x00\x01"
+            + b"\xC0\x0C\xff\x00\x00\x01\x00\x00\x00\x01\x00\x00",
+        ),
+    ]
+    edge_stdin = "\n".join(to_hex(w) for _, w in edge_wires) + "\n"
+    edge_blocks = parse_cli_blocks(run_cli_stdin(["names", "--stdin"], edge_stdin))
+    if len(edge_blocks) != len(edge_wires):
+        print(f"UNEXPECTED edge block count: {len(edge_blocks)} != {len(edge_wires)}")
+        return 1
+    for (tag, w), got in zip(edge_wires, edge_blocks):
+        dns_edge = dns.message.from_wire(w)
+        if got != expected_entries(dns_edge):
+            print(f"UNEXPECTED [edge/{tag}]: ours={got!r}, dnspython={expected_entries(dns_edge)!r}")
+            return 1
+
+    # Intentional RDATA-agnostic behavior: TYPE=A with rdlength=2 is valid framing for dnscompress,
+    # whereas dnspython validates RDATA syntax for well-known RRTYPEs.
+    rdata_agnostic_wire = (
+        bytes([0x00, 0x03, 0x81, 0x80, 0, 0, 0, 1, 0, 0, 0, 0])
+        + b"\x03www\x07example\x03com\x00\x00\x01\x00\x01\x00\x00\x00\x3c\x00\x02\xC0\x00"
+    )
+    ag_blocks = parse_cli_blocks(run_cli_stdin(["names", "--stdin"], to_hex(rdata_agnostic_wire) + "\n"))
+    if ag_blocks != [[("an", "www.example.com.", 1, 1)]] or not dnspython_fails(rdata_agnostic_wire):
+        print(f"UNEXPECTED [rdata_agnostic]: ours={ag_blocks!r}")
+        return 1
+
+    # Single-shot `names <hex>` CLI tests (valid, empty, uppercase hex, CRLF, malformed)
     valid_sample = wires[0]
     exp_sample = expected_entries(msgs[0])
-    single_valid = subprocess.run(
-        find_binary() + ["names", to_hex(valid_sample)],
+    for tag, hex_arg, exp_res in [
+        ("valid", to_hex(valid_sample), exp_sample),
+        ("upper_hex", to_hex(valid_sample).upper(), exp_sample),
+        ("empty_msg", "123481800000000000000000", []),
+    ]:
+        single_p = subprocess.run(
+            find_binary() + ["names", hex_arg],
+            capture_output=True,
+            text=True,
+            cwd=ROOT,
+            check=False,
+        )
+        if single_p.returncode != 0:
+            print(f"UNEXPECTED [single_shot/names {tag}]: rc={single_p.returncode}")
+            return 1
+        got_single = []
+        for line in single_p.stdout.splitlines():
+            sec, text, rtype, rclass = line.split(" ", 3)
+            got_single.append((sec, text, int(rtype), int(rclass)))
+        if sorted(got_single) != exp_res:
+            print(f"UNEXPECTED [single_shot/names {tag}]: entries mismatch")
+            return 1
+
+    crlf_names = subprocess.run(
+        find_binary() + ["names", "--stdin"],
+        input=b"123481800000000000000000\r\n" + to_hex(valid_sample).upper().encode("ascii") + b"\r\n",
         capture_output=True,
-        text=True,
         cwd=ROOT,
         check=False,
     )
-    if single_valid.returncode != 0:
-        print(f"UNEXPECTED [single_shot/names valid]: rc={single_valid.returncode}")
-        return 1
-    got_single = []
-    for line in single_valid.stdout.splitlines():
-        sec, text, rtype, rclass = line.split(" ", 3)
-        got_single.append((sec, text, int(rtype), int(rclass)))
-    if sorted(got_single) != exp_sample:
-        print("UNEXPECTED [single_shot/names valid]: entries mismatch")
+    if crlf_names.returncode != 0 or parse_cli_blocks(crlf_names.stdout.decode("utf-8")) != [[], exp_sample]:
+        print(f"UNEXPECTED [names/crlf]: rc={crlf_names.returncode}, out={crlf_names.stdout!r}")
         return 1
 
     for tag, args in [

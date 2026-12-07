@@ -2,4 +2,8 @@ import DnsCompress.Name
 import DnsCompress.Codec
 import DnsCompress.Proofs
 import DnsCompress.Text
+import DnsCompress.TextProofs
 import DnsCompress.Message
+import DnsCompress.MessageProofs
+import DnsCompress.Cli
+import DnsCompress.CliProofs

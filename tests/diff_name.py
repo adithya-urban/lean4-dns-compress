@@ -227,6 +227,8 @@ def test_of_text(rng: random.Random) -> int:
         ("escaped_space", r"a\ b.example."),
         ("dec_escapes", r"\000.\032.\127.\128.\255."),
         ("max_255", ".".join(["a" * 63, "b" * 63, "c" * 63, "d" * 61]) + "."),
+        ("max_127_labels", ".".join(["a"] * 127) + "."),
+        ("invalid_128_labels", ".".join(["a"] * 128) + "."),
         ("invalid_empty", ""),
         ("invalid_dots", ".."),
         ("invalid_empty_label", "a..b."),
@@ -239,6 +241,8 @@ def test_of_text(rng: random.Random) -> int:
         ("invalid_trailing_backslash", "a\\"),
         ("invalid_label_64", "a" * 64 + "."),
         ("invalid_over_255", ".".join(["a" * 63] * 4) + "."),
+        ("invalid_oversized_600", "a" * 600 + "."),
+        ("invalid_oversized_1100", ".".join(["a"] * 550) + "."),
         ("relative_single", "a"),
         ("relative_fqdn", "www.example.com"),
         ("relative_escaped_dot", r"a\."),
@@ -278,7 +282,21 @@ def test_of_text(rng: random.Random) -> int:
             print(f"UNEXPECTED [ofText?/{cat}] {text!r}: ours={ours!r}, dnspython={dns_res!r}")
             unexpected += 1
 
-    print(f"ofText? cases: {len(samples)}, unexpected: {unexpected}")
+    # ASCII-only boundary vs dnspython IDNA: non-ASCII UTF-8 must be rejected cleanly by `encode`
+    for non_ascii in ("café.", "bücher.example."):
+        proc = subprocess.run(
+            bin_cmd + ["encode", non_ascii],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            cwd=ROOT,
+            check=False,
+        )
+        if proc.returncode != 1 or proc.stdout.strip() != "ERR":
+            print(f"UNEXPECTED [ofText?/non_ascii] {non_ascii!r}: rc={proc.returncode}, out={proc.stdout!r}")
+            unexpected += 1
+
+    print(f"ofText? cases: {len(samples) + 2}, unexpected: {unexpected}")
     return unexpected
 
 
@@ -319,6 +337,10 @@ def test_single_shot_decode_cli() -> int:
         ("oob_off", ["decode", "5", "00"], 1, "ERR"),
         ("truncated", ["decode", "0", "036162"], 1, "ERR"),
         ("bad_offset", ["decode", "abc", "00"], 1, "ERR"),
+        ("underscore_offset", ["decode", "1_0", "00"], 1, "ERR"),
+        ("plus_offset", ["decode", "+0", "00"], 1, "ERR"),
+        ("neg_offset", ["decode", "-1", "00"], 1, "ERR"),
+        ("upper_hex", ["decode", "0", "01AA00"], 0, r"OK 3 \170."),
         ("bad_hex", ["decode", "0", "zz"], 1, "ERR"),
         ("odd_hex", ["decode", "0", "0"], 1, "ERR"),
         ("missing_arg", ["decode", "0"], 1, "ERR"),
@@ -334,7 +356,19 @@ def test_single_shot_decode_cli() -> int:
         if not ok:
             print(f"UNEXPECTED [single_shot/{tag}] args={args}: rc={proc.returncode}, out={out!r}")
             unexpected += 1
-    print(f"Single-shot CLI cases: {len(cli_cases)}, unexpected: {unexpected}")
+
+    crlf_proc = subprocess.run(
+        bin_cmd + ["decode", "--stdin"],
+        input=b"0 00\r\n3 0161000162C000\r\n\r\n",
+        capture_output=True,
+        cwd=ROOT,
+        check=False,
+    )
+    crlf_lines = crlf_proc.stdout.decode("utf-8").splitlines()
+    if crlf_proc.returncode != 0 or crlf_lines != ["OK 1 .", "OK 4 b.a."]:
+        print(f"UNEXPECTED [stdin/crlf]: rc={crlf_proc.returncode}, lines={crlf_lines!r}")
+        unexpected += 1
+    print(f"Single-shot CLI cases: {len(cli_cases) + 1}, unexpected: {unexpected}")
     return unexpected
 
 

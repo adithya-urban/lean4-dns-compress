@@ -3,15 +3,15 @@ import DnsCompress.Name
 namespace DnsCompress
 namespace Name
 
-private def isEscapedChar (b : UInt8) : Bool :=
+def isEscapedChar (b : UInt8) : Bool :=
   let c := b.toNat
   c == 0x22 || c == 0x24 || c == 0x28 || c == 0x29 ||
   c == 0x2E || c == 0x3B || c == 0x40 || c == 0x5C
 
-private def formatByte (b : UInt8) : String :=
+def formatByte (b : UInt8) : String :=
   let c := b.toNat
   if isEscapedChar b then
-    "\\" ++ String.singleton (Char.ofNat c)
+    String.ofList ['\\', Char.ofNat c]
   else if c < 0x21 || c > 0x7E then
     let d1 := Char.ofNat (0x30 + c / 100)
     let d2 := Char.ofNat (0x30 + (c / 10) % 10)
@@ -20,7 +20,7 @@ private def formatByte (b : UInt8) : String :=
   else
     String.singleton (Char.ofNat c)
 
-private def formatLabel (l : Label) : String :=
+def formatLabel (l : Label) : String :=
   String.join (l.map formatByte)
 
 /-- Format a domain name in DNS presentation syntax matching dnspython `to_text()`. -/
@@ -28,13 +28,13 @@ def toText : DomainName → String
   | [] => "."
   | n => String.join (n.map (fun l => formatLabel l ++ "."))
 
-private def isAsciiDigit (c : Char) : Bool :=
+def isAsciiDigit (c : Char) : Bool :=
   '0' ≤ c && c ≤ '9'
 
-private def digitVal (c : Char) : Nat :=
+def digitVal (c : Char) : Nat :=
   c.toNat - '0'.toNat
 
-private def parseChars (cs : List Char) (cur : List UInt8) (acc : List Label) :
+def parseChars (cs : List Char) (cur : List UInt8) (acc : List Label) :
     Option DomainName :=
   match cs with
   | [] =>
@@ -60,10 +60,12 @@ private def parseChars (cs : List Char) (cur : List UInt8) (acc : List Label) :
       parseChars rest (UInt8.ofNat c.toNat :: cur) acc
     else none
 
-/-- Parse DNS presentation text into a valid domain name. -/
+/-- Parse DNS presentation text into a valid domain name.
+    Any valid ASCII name has at most 254 wire label+length bytes; even if every
+    label byte uses a 4-char `\DDD` escape, text length is at most 1016 bytes. -/
 def ofText? (s : String) : Option DomainName :=
   if s == "." then some []
-  else if s.isEmpty then none
+  else if s.isEmpty || s.utf8ByteSize > 1016 then none
   else do
     let n ← parseChars s.toList [] []
     if isValidBool n then some n else none

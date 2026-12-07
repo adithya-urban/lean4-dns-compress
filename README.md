@@ -2,15 +2,47 @@
 
 [![CI](https://github.com/adithya-urban/lean4-dns-compress/actions/workflows/ci.yml/badge.svg)](https://github.com/adithya-urban/lean4-dns-compress/actions/workflows/ci.yml)
 
-`lean4-dns-compress` is a small DNS domain-name wire codec written in core Lean 4 (no external Lean packages). The verified core (`DnsCompress.Name`, `DnsCompress.Codec`, `DnsCompress.Proofs`) proves termination, index/out-of-bounds offset safety (`byteAt_lt`, `decode_oob`), output validity, uncompressed round trip, pointer expansion, and exact decoder soundness and completeness (`decodeName_iff_Decodes` against `Decodes`) using only the standard axioms (`propext`, `Classical.choice`, `Quot.sound`), paired with an unverified presentation-text codec, message owner-name walker, CLI, and differential tests against `dnspython`.
+`lean4-dns-compress` is a DNS domain-name codec, presentation-text parser/formatter, and DNS message owner-name walker written in core Lean 4 (zero external Lean package dependencies). Formal proofs cover the wire codec, pointer-cached decoder equivalence, presentation text round-trip, message section framing/traversal, and pure CLI parsing/formatting logic using only Lean's standard axioms (`propext`, `Classical.choice`, `Quot.sound`).
 
-## Install and usage
+## Supported functionality
 
-Requires Lean 4 (`leanprover/lean4:v4.36.0` via `elan`). Build and run tests:
+- **Uncompressed domain-name wire encoding** (`DnsCompress.encodeName`): validates label lengths (`1..63`), total wire length (`<= 255`), and emits root-terminated DNS wire bytes without compression pointers.
+- **Compressed domain-name wire decoding** (`DnsCompress.decodeName`): decodes uncompressed and compressed names from arbitrary message offsets while enforcing backward-only, non-overlapping pointer targets and RFC 1035 length bounds.
+- **ASCII presentation text format** (`DnsCompress.Name.toText`, `DnsCompress.Name.ofText?`): formats and parses absolute dot-terminated domain names (`www.example.com.`, root `.`), supporting backslash escapes (`\.`, `\\`, etc.) and 3-digit decimal escapes (`\000`..`\255`).
+- **DNS message owner-name traversal** (`DnsCompress.parseMessage`): validates the 12-byte header, walks all four sections (`qd`, `an`, `ns`, `ar`) with memoized pointer resolution (`goCached`), enforces exact packet-end consumption, and returns `(section, ownerName, rtype, rclass)` tuples.
+- **CLI executable** (`dnscompress`): supports `encode`, `decode`, `decode --stdin`, `names`, and `names --stdin`.
+
+## Deliberately not supported
+
+- **Compressing encoder**: `encodeName` emits uncompressed wire bytes only.
+- **RDATA parsing or RR-type validation**: `parseMessage` checks RR header fields and `rdlength` bounds (`p + 10 + rdlength <= buf.size`) and skips RDATA verbatim without decoding names embedded inside RDATA (e.g., `NS`, `CNAME`, `MX`, `SOA`).
+- **EDNS0 / OPT semantics and extended label types**: label headers in `0x40..0xBF` (extended/reserved label types) are rejected by `decodeName`.
+- **IDNA / Unicode**: presentation text (`Name.ofText?`) is strictly ASCII and requires a trailing unescaped dot (matching `dnspython` with `origin=None`); non-ASCII UTF-8 input is rejected.
+- **Case-insensitive DNS comparison**: labels preserve exact byte values.
+- **Structured error diagnostics**: invalid inputs return `none` at the library boundary and `ERR` on CLI failure.
+
+## Pointer and decompression policy
+
+The decoder (`go` in [Codec.lean](file:///DnsCompress/Codec.lean)) tracks `start` (the start offset of the current label run) and `limit` (exclusive upper bound on label-run reads, initialized to `buf.size` and tightened to `Nat.min limit start` on each pointer jump). Every compression pointer target `t` must satisfy `t < start`, and every label read in the target segment must remain strictly below `limit`.
+
+- Requiring `t < start` (rather than only `t < pointer_offset`) prevents backward label runs from walking forward into an outer pointer and forming loops; tightening `limit` prevents target label runs from overlapping earlier segments.
+- Strict backward progress yields the lexicographic termination measure `(start, buf.size - p)` checked by Lean's termination checker without `partial`.
+- In `parseMessage`, `decodeNameCached` caches resolved `(labels, totalWireLen, topEndOffset)` entries per pointer offset in `Std.Data.HashMap` and re-checks `eTop <= Nat.min limit start` and `total + sLen + 1 <= 255` before reusing cached suffixes, matching `decodeName` identically (`decodeNameCached_sound_complete`).
+
+## Building, running, and testing
+
+Requires Lean 4 `leanprover/lean4:v4.36.0` (via `elan`) and, for differential tests, Python 3.13 with `dnspython==2.9.2`.
 
 ```sh
-lake build
+lake clean && lake build
+lake env leanchecker DnsCompress.Proofs
+lake env leanchecker DnsCompress.TextProofs
+lake env leanchecker DnsCompress.MessageProofs
+lake env leanchecker DnsCompress.CliProofs
+lake env leanchecker DnsCompress
 lake exe dnscompress-tests
+python tests/diff_name.py
+python tests/diff_message.py
 ```
 
 CLI examples:
@@ -30,42 +62,45 @@ qd www.example.com. 1 1
 an www.example.com. 1 1
 ```
 
-## Verification status
+## Verification and testing boundary
 
-| Property | Status | Where |
+### Formally verified (Lean 4 kernel + `leanchecker`, standard axioms only)
+
+| Module | Key properties proved | Main theorems |
 | --- | --- | --- |
-| Termination on arbitrary bytes | Proved | `DnsCompress/Codec.lean` (`go`) |
-| Bounds safety (`byteAt_lt`, `decode_oob` only; mid-name truncation is tested, not proved) | Proved | `DnsCompress/Proofs.lean` (`byteAt_lt`, `decode_oob`) |
-| Validity of decoded names (for `some` outputs) | Proved | `DnsCompress/Proofs.lean` (`decode_valid`) |
-| Bytes-consumed bound (`e ≤ buf.size` only) | Proved | `DnsCompress/Proofs.lean` (`decode_end_le`) |
-| Uncompressed round trip (for `encodeName n = some bs`, i.e., `Valid n`) | Proved | `DnsCompress/Proofs.lean` (`roundtrip`, `encodeName_valid`, `encodeName_none_of_invalid`) |
-| Pointer expansion (single label-run + non-overlapping pointer step) | Proved | `DnsCompress/Proofs.lean` (`pointer_expand`) |
-| Exact decoder soundness and completeness (`↔ Decodes`, covering reserved types `0x40..0xBF`, `t < start`, non-overlapping targets, truncation, and `wireLen ≤ 255`) | Proved | `DnsCompress/Proofs.lean` (`DecodesAt`, `Decodes`, `decodeName_iff_Decodes`) |
-| Text format (`toText` / `ofText?`) | Tested, not proved | `Tests.lean`, `tests/diff_name.py` |
-| Message owner-name walker | Tested, not proved | `Tests.lean`, `tests/diff_message.py` |
+| Wire core (`DnsCompress/Proofs.lean`) | Bounds safety (`byteAt_lt`, `decode_oob`, `decode_off_lt_end`, `decode_end_le`), output `Valid` invariant, encode soundness/completeness/injectivity, uncompressed round-trip, pointer expansion, exact `↔ Decodes` spec including `0x40..0xBF` rejection | `decodeName_iff_Decodes`, `roundtrip`, `encodeName_isSome_iff_Valid`, `encodeName_injective`, `decode_none_of_reserved`, `decode_off_lt_end` |
+| Presentation text (`DnsCompress/TextProofs.lean`) | Parsed names satisfy `Valid`, round-trip `ofText? (toText n) = some n` on `Valid n`, `toText` injectivity on `Valid`, text-to-wire-to-text consistency, safe `utf8ByteSize` guard | `Name.ofText?_valid`, `Name.ofText?_toText`, `Name.toText_injective_on_Valid`, `Name.encodeName_ofText?`, `Name.ofText?_toText_decode` |
+| Message & cache (`DnsCompress/MessageProofs.lean`) | Pointer-cached decoder soundness/completeness (`decodeNameCached` = `decodeName`), exact `parseMessage ↔ ValidMessage` equivalence over header/sections/questions/RRs, all returned names `Valid`, `rtype`/`rclass < 65536`, header/truncation/trailing-byte rejection | `decodeNameCached_sound_complete`, `parseMessage_iff_ValidMessage`, `parseMessage_valid_names`, `parseMessage_rtypes_rclasses_lt`, `parseMessage_header_too_short`, `parseMessage_trailing_bytes`, `parseMessage_truncated` |
+| Pure CLI logic (`DnsCompress/CliProofs.lean`) | Hex nibble & byte round-trip, hex length & odd-length rejection, exact decimal digit characterization (rejecting empty/sign/underscore), soundness of `runDecodeLine`, `runEncode` wire-decode round-trip, `runNamesHex` soundness, non-empty `--stdin` block termination | `parseHex_toHex`, `parseHex_size`, `parseHex_odd_length`, `parseDecNat?_some_iff`, `parseDecNat?_rejects_non_digit`, `runDecodeLine_sound`, `runEncode_iff`, `runEncode_roundtrip`, `runNamesHex_sound`, `processNamesStdinLine_nonempty` |
 
-## Pointer policy
+### Tested, not formally verified
 
-The decoder (`go` in `DnsCompress/Codec.lean`) tracks `start`, the starting offset of the current label run, and `limit`, the exclusive upper bound on label-run reads (initialized to `buf.size` and tightened to `Nat.min limit start` on each jump, matching `dnspython`'s `restrict_end`). Every compression pointer target `t` must satisfy `t < start`, and its target label run must remain strictly below `limit`. Requiring only `t < pointer_offset` would allow a label run to walk forward into its own pointer and loop indefinitely; tightening `limit` prevents target label runs from overlapping earlier name segments. Rejecting `t >= start` eliminates cycles and forward pointers and gives the lexicographic termination measure `(start, buf.size - p)`. Some decoders accept forward pointers, so this rule is stricter than the wording of RFC 1035.
+- **`Main.lean` I/O wrapper**: argument dispatch (`--help`, `decode`, `names`, `--stdin`), stdin line reading/trimming, `IO.println` output, and process exit codes (`0` vs `1`) are verified by CLI integration tests (`tests/diff_name.py`, `tests/diff_message.py`), not Lean proofs (because `decodeStdinLoop` and `namesStdinLoop` are `partial` I/O loops).
+- **Performance and memory/stack behavior**: tail-call compilation (`goto _start` loops in generated C IR), `65 KB` / `5,401`-RR throughput, `8,000`-hop cross-RR cache behavior, and `13,000`-question traversal are checked empirically in `Tests.lean` and `tests/diff_message.py`.
+- **`Cli.processDecodeStdinLine` string splitting**: line splitting on `" "` is covered by unit tests (`Tests.lean`) and stdin differential tests (`tests/diff_name.py`).
 
-## Trusted base
+### Trusted base
 
-Proofs are checked by the Lean 4 kernel (`v4.36.0`) and depend only on the standard axioms (`propext`, `Classical.choice`, `Quot.sound`). Lean's compiler, C code generator, and runtime (as well as `Std.Data.HashMap`, used in unverified `Message.lean`) are not verified. The formal specifications reflect my reading of RFC 1035 §4.1.4. `Text.lean`, `Message.lean`, `Main.lean`, and `Tests.lean` are unverified; tests provide evidence on sampled inputs and are not proofs.
+- Lean 4 (`v4.36.0`) kernel, compiler, C code generator, and runtime.
+- `Std.Data.HashMap` runtime behavior (note: `CacheValid` treats any lookup result conservatively and does not rely on hash-map completeness axioms to prove `decodeNameCached_sound_complete` soundness or completeness, though runtime lookup performance depends on `Std.Data.HashMap`).
+- Fidelity of the formal predicates (`Valid`, `Decodes`, `ValidMessage`) to RFC 1035 semantics.
 
-## Not covered
+## Known compatibility differences vs `dnspython`
 
-- Compressing encoder (`encodeName` validates `Valid` names and emits uncompressed wire format only)
-- Names embedded inside RR RDATA (only owner names are decoded)
-- EDNS0 / OPT records and extended label types (`0x40`, `0x80`)
-- Pointer chains over 16 hops are accepted (strictly decreasing chains are decoded; `dnspython` rejects chains > 16 hops with `PointerChainTooLong`)
-- No hop or step budget across a message (`parseMessage` memoizes pointer targets per message and walks sections tail-recursively, without an explicit hop-count cap)
-- ASCII-only text (`Name.ofText?` requires a trailing dot like `dnspython` with `origin=None`, and rejects non-ASCII characters without IDNA/Punycode)
-- No case-insensitive DNS name comparison
-- Structured error reasons (failures return `none` / `ERR`)
+- **Deep pointer chains (>16 hops)**: `decodeName` and `parseMessage` accept arbitrary strictly backward chains (`t < start`); `dnspython` rejects chains deeper than 16 pointers with `PointerChainTooLong`.
+- **RDATA validation**: `dnscompress` only validates RR framing (`rdlength` within buffer); `dnspython` parses and validates RDATA syntax for well-known RRTYPEs (so e.g. `TYPE=A` with `rdlength=2` or `TYPE=NS` with `rdlength=0` is accepted by `dnscompress` and rejected by `dnspython`).
+- **Forward pointers**: both `dnscompress` (`t < start`) and `dnspython` reject forward pointers, though this is stricter than permissive readings of RFC 1035 §4.1.4.
+- **Non-ASCII domain names**: `Name.ofText?` is ASCII-only and rejects UTF-8 strings such as `"café."`, whereas `dnspython.name.from_text` performs IDNA/Punycode encoding.
 
-## AI assistance
+## Current limitations
 
-Parts of this repository—including initial Lean proof/module drafting, test/CLI scaffolding, and audit-remediation edits—were written with AI coding-assistant help. Verification does not rely on trusting AI output: every theorem in `DnsCompress.Proofs` is checked by the Lean 4 kernel (`v4.36.0`) via `lake build`, `lake env leanchecker DnsCompress.Proofs`, and `#print axioms` (standard axioms `propext`, `Classical.choice`, `Quot.sound` only); compiled performance and unverified modules (`Text.lean`, `Message.lean`, `Main.lean`) were checked via `lake exe dnscompress-tests`, differential tests against `dnspython`, generated C IR inspection, and mutation/oracle fuzzing.
+- `encodeName` produces uncompressed wire bytes only and does not support emitting compression pointers.
+- `decodeName` and `parseMessage` return `Option` (`none` on error) with no diagnostic error code or byte offset of failure.
+- No streaming parser API; the entire packet must be present in a `ByteArray`.
+
+## Authorship and AI assistance
+
+Parts of this repository—including Lean code, proof scaffolding, test suites, and audit remediation—were developed with AI coding-assistant assistance. All formal claims are backed by the Lean 4 kernel (`v4.36.0`) and `lake env leanchecker` across every proof module (`Proofs`, `TextProofs`, `MessageProofs`, `CliProofs`, and `DnsCompress`), and runtime/CLI/compatibility behavior is checked by `Tests.lean` and the `dnspython` differential test suites.
 
 ## Related work
 

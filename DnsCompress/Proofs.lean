@@ -93,7 +93,7 @@ theorem decode_oob (buf : ByteArray) (off : Nat) :
   have hnot : ¬ off < buf.size := by omega
   simp [hnot]
 
-private theorem readBytes_length (buf : ByteArray) (p k : Nat) (ls : List UInt8) :
+theorem readBytes_length (buf : ByteArray) (p k : Nat) (ls : List UInt8) :
     readBytes buf p k = some ls → ls.length = k := by
   induction k generalizing p ls with
   | zero =>
@@ -115,11 +115,11 @@ private theorem readBytes_length (buf : ByteArray) (p k : Nat) (ls : List UInt8)
         subst h
         simp [ih (p + 1) rest hr]
 
-private theorem sumLens_reverse (n : DomainName) : sumLens n.reverse = sumLens n := by
+theorem sumLens_reverse (n : DomainName) : sumLens n.reverse = sumLens n := by
   unfold sumLens
   rw [List.map_reverse, List.sum_reverse]
 
-private theorem go_valid (buf : ByteArray) (limit start p total : Nat) (acc : List Label)
+theorem go_valid (buf : ByteArray) (limit start p total : Nat) (acc : List Label)
     (endOff : Option Nat) (n : DomainName) (e : Nat)
     (htot : total = sumLens acc)
     (hacc : ∀ l ∈ acc, LabelOk l)
@@ -214,7 +214,7 @@ private theorem byteAt_list (xs : List UInt8) (i : Nat) :
   · have h' : ¬ i < (ByteArray.mk xs.toArray).size := by simpa [ByteArray.size] using h
     rw [getElem?_neg (ByteArray.mk xs.toArray) i h', getElem?_neg xs i h]
 
-private theorem uint8_ofNat_toNat (k : Nat) (hk : k < 256) :
+theorem uint8_ofNat_toNat (k : Nat) (hk : k < 256) :
     (UInt8.ofNat k).toNat = k := by
   rw [UInt8.toNat_ofNat']
   exact Nat.mod_eq_of_lt hk
@@ -361,7 +361,7 @@ theorem roundtrip (n : DomainName) (bs : List UInt8) (h : encodeName n = some bs
   simpa using go_encode n (ByteArray.mk (pre ++ encodeNameRaw n ++ suf).toArray).size
     pre.length pre suf [] 0 hval.1 rfl (by simpa using hval.2) hlim
 
-private theorem sumLens_append (a b : DomainName) :
+theorem sumLens_append (a b : DomainName) :
     sumLens (a ++ b) = sumLens a + sumLens b := by
   unfold sumLens
   rw [List.map_append, List.sum_append]
@@ -490,7 +490,7 @@ private theorem go_shift_gen (buf : ByteArray) (limit start p t0 : Nat) (acc0 : 
   · cases hgo
   · cases hgo
 
-private theorem go_shift (buf : ByteArray) (limit start p total : Nat) (acc : List Label)
+theorem go_shift (buf : ByteArray) (limit start p total : Nat) (acc : List Label)
     (endOff : Option Nat) (s : DomainName) (e : Nat)
     (h0 : go buf limit start p 0 [] none = some (s, e))
     (htot : total = sumLens acc)
@@ -632,14 +632,14 @@ inductive DecodesAt (buf : ByteArray) : Nat → Nat → Nat → DomainName → N
 def Decodes (buf : ByteArray) (off : Nat) (n : DomainName) (endOff : Nat) : Prop :=
   DecodesAt buf buf.size off off n endOff
 
-private theorem decodesAt_p_lt_end (buf : ByteArray) (limit start p : Nat)
+theorem decodesAt_p_lt_end (buf : ByteArray) (limit start p : Nat)
     (n : DomainName) (e : Nat) (hdec : DecodesAt buf limit start p n e) : p < e := by
   induction hdec with
   | root => omega
   | label => omega
   | ptr => omega
 
-private theorem decodesAt_tighten_limit (buf : ByteArray) (L1 L2 start p : Nat)
+theorem decodesAt_tighten_limit (buf : ByteArray) (L1 L2 start p : Nat)
     (n : DomainName) (e : Nat)
     (hdec : DecodesAt buf L1 start p n e)
     (hstart : start ≤ L2) (hle : L2 ≤ L1) (he : e ≤ L2) :
@@ -659,7 +659,7 @@ private theorem decodesAt_tighten_limit (buf : ByteArray) (L1 L2 start p : Nat)
     rw [hmin]
     exact hsub
 
-private theorem go_to_DecodesAt (buf : ByteArray) (limit start p total : Nat) (acc : List Label)
+theorem go_to_DecodesAt (buf : ByteArray) (limit start p total : Nat) (acc : List Label)
     (eo : Option Nat) (n : DomainName) (e : Nat)
     (htot : total = sumLens acc)
     (hacc : ∀ l ∈ acc, LabelOk l)
@@ -709,7 +709,7 @@ private theorem go_to_DecodesAt (buf : ByteArray) (limit start p total : Nat) (a
   · cases hgo
   · cases hgo
 
-private theorem decodesAt_to_go (buf : ByteArray) (limit start p : Nat) (tail : DomainName) (e0 : Nat)
+theorem decodesAt_to_go (buf : ByteArray) (limit start p : Nat) (tail : DomainName) (e0 : Nat)
     (hdec : DecodesAt buf limit start p tail e0) :
     ∀ (total : Nat) (acc : List Label) (eo : Option Nat),
       total = sumLens acc →
@@ -772,7 +772,7 @@ private theorem decodesAt_to_go (buf : ByteArray) (limit start p : Nat) (tail : 
       have hrec := ih total acc (some (eo.getD (p' + 2))) htot hbound
       simpa using hrec
 
-private theorem decodesAt_wireLen_le (buf : ByteArray) (limit start p : Nat)
+theorem decodesAt_wireLen_le (buf : ByteArray) (limit start p : Nat)
     (n : DomainName) (endOff : Nat) (hdec : DecodesAt buf limit start p n endOff) :
     wireLen n ≤ 255 := by
   induction hdec with
@@ -877,14 +877,78 @@ theorem pointer_expand
           (some (off + sumLens ls + 2)) s e' hgo_sub (by rw [sumLens_reverse]) hwire
         simpa [Nat.add_assoc] using hshift
 
+theorem decode_off_lt_end (buf : ByteArray) (off : Nat) (n : DomainName) (e : Nat) :
+    decodeName buf off = some (n, e) → off < e := by
+  intro h
+  exact decodesAt_p_lt_end buf buf.size off off n e ((decodeName_iff_Decodes buf off n e).mp h)
+
+private theorem encodeLabels_some_of_ok (ls : DomainName) :
+    (∀ l ∈ ls, LabelOk l) → ∃ enc, encodeLabels ls = some enc := by
+  intro h
+  induction ls with
+  | nil => exact ⟨[], rfl⟩
+  | cons l rest ih =>
+    have hlab : LabelOk l := h l List.mem_cons_self
+    have hrest : ∀ x ∈ rest, LabelOk x := fun x hx => h x (List.mem_cons_of_mem l hx)
+    rcases ih hrest with ⟨er, her⟩
+    have hel : encodeLabel l = some (UInt8.ofNat l.length :: l) := by
+      unfold encodeLabel
+      have h0 : 0 < l.length := hlab.1
+      have h63 : l.length ≤ 63 := hlab.2
+      simp [h0, h63]
+    refine ⟨(UInt8.ofNat l.length :: l) ++ er, ?_⟩
+    simp [encodeLabels, hel, her]
+
+theorem encodeName_complete (n : DomainName) :
+    Valid n → ∃ bs, encodeName n = some bs := by
+  intro ⟨hlabs, hwire⟩
+  rcases encodeLabels_some_of_ok n hlabs with ⟨enc, henc⟩
+  refine ⟨enc ++ [0], ?_⟩
+  simp [encodeName, hwire, henc]
+
+theorem encodeName_isSome_iff_Valid (n : DomainName) :
+    (encodeName n).isSome = true ↔ Valid n := by
+  constructor
+  · intro h
+    cases henc : encodeName n with
+    | none => simp [henc] at h
+    | some bs => exact encodeName_valid n bs henc
+  · intro h
+    rcases encodeName_complete n h with ⟨bs, hbs⟩
+    simp [hbs]
+
+theorem encodeName_injective (n1 n2 : DomainName) (bs : List UInt8) :
+    encodeName n1 = some bs → encodeName n2 = some bs → n1 = n2 := by
+  intro h1 h2
+  have d1 := roundtrip n1 bs h1 [] []
+  have d2 := roundtrip n2 bs h2 [] []
+  rw [d1] at d2
+  simp only [Option.some.injEq, Prod.mk.injEq] at d2
+  exact d2.1
+
+theorem decode_none_of_reserved (buf : ByteArray) (off : Nat) (b : UInt8) :
+    byteAt buf off = some b → 64 ≤ b.toNat → b.toNat < 192 → decodeName buf off = none := by
+  intro hb h64 h192
+  cases h : decodeName buf off with
+  | none => rfl
+  | some p =>
+    rcases p with ⟨n, e⟩
+    have hdec := (decodeName_iff_Decodes buf off n e).mp h
+    cases hdec <;> (exfalso; rw [hb] at *; simp_all; try omega)
+
 #print axioms isValidBool_iff_Valid
 #print axioms encodeLabel_none_of_invalid
 #print axioms encodeName_none_of_invalid
 #print axioms encodeName_valid
+#print axioms encodeName_complete
+#print axioms encodeName_isSome_iff_Valid
+#print axioms encodeName_injective
 #print axioms byteAt_lt
 #print axioms decode_oob
 #print axioms decode_valid
 #print axioms decode_end_le
+#print axioms decode_off_lt_end
+#print axioms decode_none_of_reserved
 #print axioms roundtrip
 #print axioms pointer_expand
 #print axioms decodeName_iff_Decodes

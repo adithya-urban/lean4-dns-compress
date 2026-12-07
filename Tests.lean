@@ -153,5 +153,109 @@ def main : IO UInt32 := do
     | some entries => entries.length == qdCount13k
     | none => false)
 
-  let all := [r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11, r12, r13, r14, r15, r15b, r15c, r15d, r16, r17, r18, r19, r20, r21]
+  let emptyMsg : ByteArray := ⟨#[0x12, 0x34, 0x81, 0x80, 0, 0, 0, 0, 0, 0, 0, 0]⟩
+  let r22 ← check "message_empty_all_sections" (parseMessage emptyMsg == some [])
+
+  let hdr3q1n1a : Array UInt8 := #[0xAA, 0xBB, 0x81, 0x80, 0, 3, 0, 1, 0, 1, 0, 1]
+  -- Offset 12: q0 = www.example.com. (17 bytes, ends 29) + qtype/qclass (4 -> 33)
+  let q0Bytes : Array UInt8 := #[3, 0x77, 0x77, 0x77, 7, 0x65, 0x78, 0x61, 0x6D, 0x70, 0x6C, 0x65, 3, 0x63, 0x6F, 0x6D, 0, 0, 1, 0, 1]
+  -- Offset 33: q1 = sub.(ptr->12) (5 -> 38 + 4 = 42); q2 = mail.(ptr->16) (6 -> 48 + 4 = 52)
+  let q1Bytes : Array UInt8 := #[3, 0x73, 0x75, 0x62, 0xC0, 12, 0, 28, 0, 1]
+  let q2Bytes : Array UInt8 := #[4, 0x6D, 0x61, 0x69, 0x6C, 0xC0, 16, 0, 15, 0, 1]
+  -- Offset 54: AN owner=(ptr->33), type=16, cls=1, ttl=0, rdlen=2, RDATA=#[0xC0, 0x00]
+  let anZeroRdPtr : Array UInt8 := #[0xC0, 33, 0, 16, 0, 1, 0, 0, 0, 0, 0, 2, 0xC0, 0x00]
+  -- NS owner=(ptr->43), zero-length RDATA (rdlen=0)
+  let nsZeroRdlen : Array UInt8 := #[0xC0, 43, 0, 2, 0, 1, 0, 0, 0, 0, 0, 0]
+  -- AR owner=edge.(ptr->54)
+  let arPtrAn : Array UInt8 := #[4, 0x65, 0x64, 0x67, 0x65, 0xC0, 54, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 1, 2, 3, 4]
+  let fullMsgBytes := hdr3q1n1a ++ q0Bytes ++ q1Bytes ++ q2Bytes ++ anZeroRdPtr ++ nsZeroRdlen ++ arPtrAn
+  let r23 ← check "message_all_sections_cross_compression_rdata_ptr" (match parseMessage ⟨fullMsgBytes⟩ with
+    | some [ (.qd, q0, 1, 1), (.qd, q1, 28, 1), (.qd, q2, 15, 1), (.an, an, 16, 1), (.ns, ns, 2, 1), (.ar, ar, 1, 1) ] =>
+      Name.toText q0 == "www.example.com." &&
+      Name.toText q1 == "sub.www.example.com." &&
+      Name.toText q2 == "mail.example.com." &&
+      Name.toText an == "sub.www.example.com." &&
+      Name.toText ns == "mail.example.com." &&
+      Name.toText ar == "edge.sub.www.example.com."
+    | _ => false)
+
+  let badAnOwnerBytes := hdr3q1n1a ++ q0Bytes ++ q1Bytes ++ q2Bytes ++
+    #[0x40, 0x00, 0, 1, 0, 1, 0, 0, 0, 1, 0, 0] ++ nsZeroRdlen ++ arPtrAn
+  let badNsOvercount := #[0x12, 0x34, 0x00, 0x00, 0, 0, 0, 0, 0, 1, 0, 0]
+  let r24 ← check "message_invalid_rr_owner_and_section_overcount"
+    ((parseMessage ⟨badAnOwnerBytes⟩ |>.isNone) &&
+     (parseMessage ⟨badNsOvercount⟩ |>.isNone))
+
+  -- 127 1-byte labels + root byte: wireLen = 127 * 2 + 1 = 255
+  let max127 : DomainName := List.replicate 127 [0x61]
+  let maxText127 := String.intercalate "." (List.replicate 127 "a") ++ "."
+  let maxMsgBytes :=
+    match encodeName max127 with
+    | some w =>
+      #[0, 1, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0] ++ w.toArray ++ #[0, 1, 0, 1] ++
+        #[0xC0, 12, 0, 1, 0, 1, 0, 0, 0, 1, 0, 0]
+    | none => #[]
+  let r25 ← check "max_127_labels_and_255_wire_in_message"
+    (Name.ofText? maxText127 == some max127 &&
+     Name.toText max127 == maxText127 &&
+     match parseMessage ⟨maxMsgBytes⟩ with
+     | some [ (.qd, q, 1, 1), (.an, a, 1, 1) ] => q == max127 && a == max127
+     | _ => false)
+
+  -- Build an 18-hop pointer chain inside a DNS message header + answer
+  let chainBody : Array UInt8 :=
+    #[0x01, 0x7A, 0x00] ++
+    ((List.range 18).foldl (fun (acc : Array UInt8) i =>
+      let prevTarget := if i == 0 then 12 else 15 + (i - 1) * 2
+      acc ++ #[UInt8.ofNat (0xC0 + prevTarget / 256), UInt8.ofNat (prevTarget % 256)]) #[])
+  let lastHopOff := 15 + 17 * 2
+  let chainHdr : Array UInt8 := #[0x00, 0x01, 0x00, 0x00, 0, 1, 0, 0, 0, 0, 0, 0]
+  -- Pad between offset 15 and lastHopOff as dummy questions? Wait: simpler to put chainMsg in decodeName
+  -- AND construct a valid 2-question + answer message ending at an 18-hop chain!
+  let chainQ1 : Array UInt8 := #[0x01, 0x7A, 0x00, 0, 1, 0, 1] -- ends at 12 + 7 = 19
+  let chainBodyMsg :=
+    ((chainHdr.set! 5 1).set! 7 19) ++
+    chainQ1 ++
+    ((List.range 19).foldl (fun (acc : Array UInt8) i =>
+      let ownerOff := if i == 0 then 12 else 19 + (i - 1) * 12
+      acc ++ #[UInt8.ofNat (0xC0 + ownerOff / 256), UInt8.ofNat (ownerOff % 256),
+               0, 1, 0, 1, 0, 0, 0, 1, 0, 0]) #[])
+  let r26 ← check "message_18_hop_pointer_chain"
+    ((match decodeName ⟨chainHdr ++ chainBody⟩ lastHopOff with
+      | some (n, endOff) => n == [[0x7A]] && endOff == lastHopOff + 2
+      | none => false) &&
+     (match parseMessage ⟨chainBodyMsg⟩ with
+      | some entries => entries.length == 20 && entries.all (fun (_, n, _, _) => n == [[0x7A]])
+      | none => false))
+
+  let r27 ← check "text_non_ascii_and_oversized_rejected"
+    ((Name.ofText? "café." |>.isNone) &&
+     (Name.ofText? "bücher.example." |>.isNone) &&
+     (Name.ofText? (String.ofList (List.replicate 600 'a') ++ ".") |>.isNone) &&
+     (Name.ofText? (String.intercalate "." (List.replicate 300 "a") ++ ".") |>.isNone))
+
+  let r28 ← check "cli_dec_and_hex_edge_cases"
+    (Cli.parseDecNat? "0" == some 0 &&
+     Cli.parseDecNat? "42" == some 42 &&
+     (Cli.parseDecNat? "1_0" |>.isNone) &&
+     (Cli.parseDecNat? "" |>.isNone) &&
+     (Cli.parseDecNat? "-1" |>.isNone) &&
+     (Cli.parseDecNat? "+0" |>.isNone) &&
+     Cli.parseHex "ABCD" == some ⟨#[0xAB, 0xCD]⟩ &&
+     (Cli.parseHex "0" |>.isNone) &&
+     (Cli.parseHex "0g" |>.isNone) &&
+     Cli.toHex [0x0A, 0xFF] == "0aff")
+
+  let r29 ← check "cli_pure_commands"
+    (Cli.runEncode "www.example.com." == some "03777777076578616d706c6503636f6d00" &&
+     (Cli.runEncode "www.example.com" |>.isNone) &&
+     Cli.runDecodeLine "0" "03777777076578616d706c6503636f6d00" == some "OK 17 www.example.com." &&
+     (Cli.runDecodeLine "1_0" "00" |>.isNone) &&
+     Cli.processDecodeStdinLine "0 00" == "OK 1 ." &&
+     Cli.processDecodeStdinLine "0 00 extra" == "ERR" &&
+     Cli.processNamesStdinLine (Cli.toHex emptyMsg.toList) == ["---"] &&
+     Cli.processNamesStdinLine "badhex" == ["ERR", "---"])
+
+  let all := [r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11, r12, r13, r14, r15, r15b, r15c, r15d,
+              r16, r17, r18, r19, r20, r21, r22, r23, r24, r25, r26, r27, r28, r29]
   if all.all id then pure 0 else pure 1
