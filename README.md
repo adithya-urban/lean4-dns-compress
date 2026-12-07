@@ -1,6 +1,6 @@
 # lean4-dns-compress
 
-[![CI](https://github.com/adithya-urban/lean4-dns-compress/actions/workflows/ci.yml/badge.svg)](https://github.com/adithya-urban/lean4-dns-compress/actions/workflows/ci.yml)
+[![CI](https://github.com/adithya-urban/lean4-dns-compress/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/adithya-urban/lean4-dns-compress/actions/workflows/ci.yml?query=branch%3Amain)
 
 `lean4-dns-compress` is a DNS wire-format domain-name codec, presentation-text converter, and message owner-name walker written in core Lean 4 with zero external Lean packages. Its wire codec is proved terminating, bounds-safe, and equivalent to a declarative decoding specification using only Lean's standard axioms (`propext`, `Classical.choice`, `Quot.sound`). Supporting proofs cover the pointer-cached message walker, while presentation-text conversion, CLI formatting, and process I/O are checked by unit and `dnspython` differential tests.
 
