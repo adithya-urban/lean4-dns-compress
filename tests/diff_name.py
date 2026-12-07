@@ -261,9 +261,7 @@ def test_of_text(rng: random.Random) -> int:
 
     bin_cmd = find_binary()
     unexpected = 0
-    cats: dict[str, int] = {}
     for cat, text in samples:
-        cats[cat] = cats.get(cat, 0) + 1
         proc = subprocess.run(
             bin_cmd + ["encode", text],
             capture_output=True,
@@ -357,18 +355,28 @@ def test_single_shot_decode_cli() -> int:
             print(f"UNEXPECTED [single_shot/{tag}] args={args}: rc={proc.returncode}, out={out!r}")
             unexpected += 1
 
-    crlf_proc = subprocess.run(
-        bin_cmd + ["decode", "--stdin"],
-        input=b"0 00\r\n3 0161000162C000\r\n\r\n",
-        capture_output=True,
-        cwd=ROOT,
-        check=False,
-    )
-    crlf_lines = crlf_proc.stdout.decode("utf-8").splitlines()
-    if crlf_proc.returncode != 0 or crlf_lines != ["OK 1 .", "OK 4 b.a."]:
-        print(f"UNEXPECTED [stdin/crlf]: rc={crlf_proc.returncode}, lines={crlf_lines!r}")
-        unexpected += 1
-    print(f"Single-shot CLI cases: {len(cli_cases) + 1}, unexpected: {unexpected}")
+    stdin_regressions: list[tuple[str, bytes, list[str]]] = [
+        ("crlf", b"0 00\r\n3 0161000162C000\r\n", ["OK 1 .", "OK 4 b.a."]),
+        ("blank_and_ws_lines", b"\n\r\n   \n 0 00 \n0 00", ["ERR", "ERR", "ERR", "ERR", "OK 1 ."]),
+        ("empty_stdin", b"", []),
+        ("invalid_utf8_stdin", b"\xff\xfe\n0 00\n", ["ERR", "OK 1 ."]),
+    ]
+    for tag, payload, exp_lines in stdin_regressions:
+        proc = subprocess.run(
+            bin_cmd + ["decode", "--stdin"],
+            input=payload,
+            capture_output=True,
+            cwd=ROOT,
+            check=False,
+        )
+        got_lines = proc.stdout.decode("utf-8").splitlines()
+        if proc.returncode != 0 or proc.stderr != b"" or got_lines != exp_lines:
+            print(
+                f"UNEXPECTED [stdin/{tag}]: rc={proc.returncode}, "
+                f"err={proc.stderr!r}, lines={got_lines!r}, expected={exp_lines!r}"
+            )
+            unexpected += 1
+    print(f"Single-shot CLI cases: {len(cli_cases) + len(stdin_regressions)}, unexpected: {unexpected}")
     return unexpected
 
 

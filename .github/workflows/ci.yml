@@ -16,13 +16,19 @@ jobs:
           build: "false"
       - name: Clean build and check axioms
         run: |
-          set -o pipefail
+          set -euo pipefail
           lake clean
           lake build 2>&1 | tee build.log
           if grep -qE "sorryAx|ofReduceBool|trustCompiler|declaration uses 'sorry'" build.log; then
             echo "Forbidden axiom or sorry detected in build output"
             exit 1
           fi
+          for mod_file in DnsCompress/Proofs.lean DnsCompress/TextProofs.lean DnsCompress/MessageProofs.lean DnsCompress/CliProofs.lean; do
+            if ! grep -q "info: ${mod_file}:.*depends on axioms:" build.log; then
+              echo "Missing expected '#print axioms' output for ${mod_file}"
+              exit 1
+            fi
+          done
           if grep "depends on axioms:" build.log | grep -qvE "depends on axioms: \[(propext|Classical\.choice|Quot\.sound|, )+\]$"; then
             echo "Non-standard axiom detected in proof module"
             exit 1
@@ -41,11 +47,12 @@ jobs:
           fi
       - name: Recheck proofs with leanchecker
         run: |
-          lake env leanchecker DnsCompress.Proofs
-          lake env leanchecker DnsCompress.TextProofs
-          lake env leanchecker DnsCompress.MessageProofs
-          lake env leanchecker DnsCompress.CliProofs
-          lake env leanchecker DnsCompress
+          set -euo pipefail
+          echo "ulimit -s = $(ulimit -s)"
+          for mod in DnsCompress.Proofs DnsCompress.TextProofs DnsCompress.MessageProofs DnsCompress.CliProofs DnsCompress; do
+            echo "=== Running leanchecker on ${mod} ==="
+            lake env leanchecker -v "${mod}"
+          done
       - name: Run Lean unit tests
         run: lake exe dnscompress-tests
       - uses: actions/setup-python@v5

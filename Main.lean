@@ -6,19 +6,15 @@ private partial def decodeStdinLoop (stdin : IO.FS.Stream) : IO Unit := do
   let line ← stdin.getLine
   if line.isEmpty then pure ()
   else
-    let trimmed := line.trimAscii.toString
-    if !trimmed.isEmpty then
-      IO.println (Cli.processDecodeStdinLine trimmed)
+    IO.println (Cli.processDecodeStdinLine (Cli.stripLineEnding line))
     decodeStdinLoop stdin
 
 private partial def namesStdinLoop (stdin : IO.FS.Stream) : IO Unit := do
   let line ← stdin.getLine
   if line.isEmpty then pure ()
   else
-    let trimmed := line.trimAscii.toString
-    if !trimmed.isEmpty then
-      for out in Cli.processNamesStdinLine trimmed do
-        IO.println out
+    for out in Cli.processNamesStdinLine (Cli.stripLineEnding line) do
+      IO.println out
     namesStdinLoop stdin
 
 private def failErr : IO UInt32 := do

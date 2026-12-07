@@ -65,6 +65,11 @@ def runNamesHex (hexStr : String) : Option (List String) := do
   let entries ← parseMessage buf
   pure (entries.map formatMessageEntry)
 
+/-- Strip a single trailing LF or CRLF line terminator without altering spaces or tabs. -/
+def stripLineEnding (line : String) : String :=
+  let s := if line.endsWith "\n" then (line.dropEnd 1).toString else line
+  if s.endsWith "\r" then (s.dropEnd 1).toString else s
+
 def processDecodeStdinLine (line : String) : String :=
   match line.splitOn " " with
   | [offStr, hexStr] => (runDecodeLine offStr hexStr).getD "ERR"

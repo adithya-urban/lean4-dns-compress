@@ -30,14 +30,15 @@ private theorem encodeLabels_eq_raw (ls : DomainName) (enc : List UInt8) :
   induction ls generalizing enc with
   | nil =>
     intro h
-    simp only [encodeLabels, Option.some.injEq] at h
+    simp only [encodeLabels_nil, Option.some.injEq] at h
     subst h
     constructor
     · intro x hx; cases hx
     · rfl
   | cons l rest ih =>
     intro h
-    simp only [encodeLabels, bind, Option.bind] at h
+    rw [encodeLabels_cons] at h
+    simp only [bind, Option.bind] at h
     cases hl : encodeLabel l with
     | none => simp [hl] at h
     | some el =>
@@ -98,12 +99,13 @@ theorem readBytes_length (buf : ByteArray) (p k : Nat) (ls : List UInt8) :
   induction k generalizing p ls with
   | zero =>
     intro h
-    simp [readBytes] at h
+    simp [readBytes_zero] at h
     subst h
     rfl
   | succ k ih =>
     intro h
-    simp only [readBytes, bind, Option.bind] at h
+    rw [readBytes_succ] at h
+    simp only [bind, Option.bind] at h
     cases hb : byteAt buf p with
     | none => simp [hb] at h
     | some b =>
@@ -222,9 +224,9 @@ theorem uint8_ofNat_toNat (k : Nat) (hk : k < 256) :
 private theorem readBytes_slice (pre bs suf : List UInt8) :
     readBytes ⟨(pre ++ bs ++ suf).toArray⟩ pre.length bs.length = some bs := by
   induction bs generalizing pre with
-  | nil => simp [readBytes]
+  | nil => simp [readBytes_zero]
   | cons b bs ih =>
-    simp only [List.length_cons, readBytes, bind, Option.bind]
+    simp only [List.length_cons, readBytes_succ, bind, Option.bind]
     have hbyte : byteAt ⟨(pre ++ (b :: bs) ++ suf).toArray⟩ pre.length = some b := by
       rw [byteAt_list, List.append_assoc, List.getElem?_append_right (Nat.le_refl _)]
       simp
@@ -508,10 +510,10 @@ private theorem readBytes_split (buf : ByteArray) (p : Nat) (a b : List UInt8) :
   induction a generalizing p with
   | nil =>
     intro h
-    simpa [readBytes] using h
+    simpa [readBytes_zero] using h
   | cons x xs ih =>
     intro h
-    simp only [List.length_cons, Nat.succ_add, readBytes, bind, Option.bind] at h
+    simp only [List.length_cons, Nat.succ_add, readBytes_succ, bind, Option.bind] at h
     cases hb : byteAt buf p with
     | none => simp [hb] at h
     | some x' =>
@@ -523,7 +525,7 @@ private theorem readBytes_split (buf : ByteArray) (p : Nat) (a b : List UInt8) :
         rcases h with ⟨rfl, rfl⟩
         have hih := ih (p + 1) hr
         refine ⟨?_, ?_⟩
-        · simp [readBytes, hb, hih.1]
+        · simp [readBytes_succ, hb, hih.1]
         · simpa [Nat.add_assoc, Nat.add_comm 1 xs.length] using hih.2
 
 private theorem flatMap_encodeLabel_length (ls : DomainName) :
@@ -566,7 +568,7 @@ private theorem go_labels (buf : ByteArray) (limit start p total : Nat) (acc ls 
       exact hread
     have ⟨hhead, htail⟩ := readBytes_split buf p _ _ hread'
     rw [hlen_l, Nat.add_comm 1 l.length] at hhead
-    simp only [readBytes, bind, Option.bind] at hhead
+    simp only [readBytes_succ, bind, Option.bind] at hhead
     cases hb : byteAt buf p with
     | none => simp [hb] at hhead
     | some b0 =>
@@ -823,7 +825,7 @@ theorem pointer_expand
     simpa [hlen_enc] using hbytes
   have ⟨hls_bytes, hptr_bytes⟩ := readBytes_split buf off _ _ hbytes'
   rw [hlen_enc] at hls_bytes hptr_bytes
-  simp only [List.length_cons, List.length_nil, readBytes, bind, Option.bind] at hptr_bytes
+  simp only [List.length_cons, List.length_nil, readBytes_succ, readBytes_zero, bind, Option.bind] at hptr_bytes
   cases hb1 : byteAt buf (off + sumLens ls) with
   | none => simp [hb1] at hptr_bytes
   | some b1 =>
@@ -897,7 +899,7 @@ private theorem encodeLabels_some_of_ok (ls : DomainName) :
       have h63 : l.length ≤ 63 := hlab.2
       simp [h0, h63]
     refine ⟨(UInt8.ofNat l.length :: l) ++ er, ?_⟩
-    simp [encodeLabels, hel, her]
+    simp [encodeLabels_cons, hel, her]
 
 theorem encodeName_complete (n : DomainName) :
     Valid n → ∃ bs, encodeName n = some bs := by

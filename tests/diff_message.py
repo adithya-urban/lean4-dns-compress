@@ -1,11 +1,12 @@
 import random
+import subprocess
 import sys
 import time
 import dns.message
 import dns.name
 import dns.rrset
 
-from common import run_cli_stdin, to_hex
+from common import ROOT, find_binary, run_cli_stdin, to_hex
 
 
 def rand_suffix(rng: random.Random) -> list[str]:
@@ -244,8 +245,6 @@ def main() -> int:
             neg_unexpected += 1
 
     # Also check 0-byte (empty) truncation via direct CLI invocation
-    import subprocess
-    from common import ROOT, find_binary
     empty_proc = subprocess.run(
         find_binary() + ["names", ""],
         capture_output=True,
@@ -362,16 +361,31 @@ def main() -> int:
             print(f"UNEXPECTED [single_shot/names {tag}]: entries mismatch")
             return 1
 
-    crlf_names = subprocess.run(
-        find_binary() + ["names", "--stdin"],
-        input=b"123481800000000000000000\r\n" + to_hex(valid_sample).upper().encode("ascii") + b"\r\n",
-        capture_output=True,
-        cwd=ROOT,
-        check=False,
-    )
-    if crlf_names.returncode != 0 or parse_cli_blocks(crlf_names.stdout.decode("utf-8")) != [[], exp_sample]:
-        print(f"UNEXPECTED [names/crlf]: rc={crlf_names.returncode}, out={crlf_names.stdout!r}")
-        return 1
+    names_stdin_cases: list[tuple[str, bytes, list[list[tuple[str, str, int, int]]]]] = [
+        (
+            "crlf",
+            b"123481800000000000000000\r\n" + to_hex(valid_sample).upper().encode("ascii") + b"\r\n",
+            [[], exp_sample],
+        ),
+        (
+            "blank_ws_eof_no_eol",
+            b"\n\r\n   \r\n 123481800000000000000000 \n123481800000000000000000",
+            [[("ERR", "", -1, -1)]] * 4 + [[]],
+        ),
+        ("empty_stdin", b"", []),
+        ("invalid_utf8", b"\xff\xfe\n123481800000000000000000\n", [[("ERR", "", -1, -1)], []]),
+    ]
+    for tag, payload, exp_blocks in names_stdin_cases:
+        p = subprocess.run(
+            find_binary() + ["names", "--stdin"],
+            input=payload,
+            capture_output=True,
+            cwd=ROOT,
+            check=False,
+        )
+        if p.returncode != 0 or p.stderr != b"" or parse_cli_blocks(p.stdout.decode("utf-8")) != exp_blocks:
+            print(f"UNEXPECTED [names/{tag}]: rc={p.returncode}, err={p.stderr!r}, out={p.stdout!r}")
+            return 1
 
     for tag, args in [
         ("trailing_junk", ["names", to_hex(valid_sample + b"\x00")]),

@@ -19,7 +19,19 @@
 - **EDNS0 / OPT semantics and extended label types**: label headers in `0x40..0xBF` (extended/reserved label types) are rejected by `decodeName`.
 - **IDNA / Unicode**: presentation text (`Name.ofText?`) is strictly ASCII and requires a trailing unescaped dot (matching `dnspython` with `origin=None`); non-ASCII UTF-8 input is rejected.
 - **Case-insensitive DNS comparison**: labels preserve exact byte values.
-- **Structured error diagnostics**: invalid inputs return `none` at the library boundary and `ERR` on CLI failure.
+- **Structured error diagnostics**: invalid inputs return `none` at the library boundary and `ERR` on CLI stdout.
+
+## CLI contract
+
+- **Single-shot commands** (`encode <text>`, `decode <offset> <hex>`, `names <hex>`, `--help` / `-h`):
+  - Success writes the result to `stdout` (`stderr` empty) and exits with code `0` (`names` prints one line per entry, so an empty 0-RR message prints no lines).
+  - Invalid arguments or malformed inputs write `ERR` to `stdout` (`stderr` empty) and exit with code `1`.
+  - Leading/trailing spaces in arguments are rejected (e.g. `decode " 0" "00"` returns `ERR`).
+- **Streaming commands** (`decode --stdin`, `names --stdin`):
+  - Only a single trailing `\n` or `\r\n` line terminator is stripped per input line; leading/trailing spaces and tabs are preserved (matching single-shot validation).
+  - Every non-EOF line produces exactly one response on `stdout` (`OK <consumed> <name>` or `ERR` for `decode --stdin`; zero or more entry lines followed by `---`, or `ERR` followed by `---`, for `names --stdin`), including blank or whitespace-only lines (`ERR`).
+  - Empty stdin (immediate EOF) produces no output and exits with code `0`; invalid UTF-8 bytes in stdin do not crash the process and produce `ERR`.
+  - Streaming commands exit with code `0` (`stderr` empty) when stdin reaches EOF.
 
 ## Pointer and decompression policy
 
@@ -71,13 +83,13 @@ an www.example.com. 1 1
 | Wire core (`DnsCompress/Proofs.lean`) | Bounds safety (`byteAt_lt`, `decode_oob`, `decode_off_lt_end`, `decode_end_le`), output `Valid` invariant, encode soundness/completeness/injectivity, uncompressed round-trip, pointer expansion, exact `↔ Decodes` spec including `0x40..0xBF` rejection | `decodeName_iff_Decodes`, `roundtrip`, `encodeName_isSome_iff_Valid`, `encodeName_injective`, `decode_none_of_reserved`, `decode_off_lt_end` |
 | Presentation text (`DnsCompress/TextProofs.lean`) | Parsed names satisfy `Valid`, round-trip `ofText? (toText n) = some n` on `Valid n`, `toText` injectivity on `Valid`, text-to-wire-to-text consistency, safe `utf8ByteSize` guard | `Name.ofText?_valid`, `Name.ofText?_toText`, `Name.toText_injective_on_Valid`, `Name.encodeName_ofText?`, `Name.ofText?_toText_decode` |
 | Message & cache (`DnsCompress/MessageProofs.lean`) | Pointer-cached decoder soundness/completeness (`decodeNameCached` = `decodeName`), exact `parseMessage ↔ ValidMessage` equivalence over header/sections/questions/RRs, all returned names `Valid`, `rtype`/`rclass < 65536`, header/truncation/trailing-byte rejection | `decodeNameCached_sound_complete`, `parseMessage_iff_ValidMessage`, `parseMessage_valid_names`, `parseMessage_rtypes_rclasses_lt`, `parseMessage_header_too_short`, `parseMessage_trailing_bytes`, `parseMessage_truncated` |
-| Pure CLI logic (`DnsCompress/CliProofs.lean`) | Hex nibble & byte round-trip, hex length & odd-length rejection, exact decimal digit characterization (rejecting empty/sign/underscore), soundness of `runDecodeLine`, `runEncode` wire-decode round-trip, `runNamesHex` soundness, non-empty `--stdin` block termination | `parseHex_toHex`, `parseHex_size`, `parseHex_odd_length`, `parseDecNat?_some_iff`, `parseDecNat?_rejects_non_digit`, `runDecodeLine_sound`, `runEncode_iff`, `runEncode_roundtrip`, `runNamesHex_sound`, `processNamesStdinLine_nonempty` |
+| Pure CLI logic (`DnsCompress/CliProofs.lean`) | Hex nibble & byte round-trip (lowercase and uppercase `A..F`), hex completeness/length/odd-length rejection, exact decimal digit characterization (rejecting empty/sign/underscore), `↔` and soundness specs for `runDecodeLine`, `runEncode`, `runNamesHex`, `processDecodeStdinLine`, and `processNamesStdinLine` (`"---"` / `"ERR"` framing) | `parseHex_toHex`, `parseHex_toHexUpper`, `parseHex_isSome_iff`, `parseHex_odd_length`, `parseDecNat?_some_iff`, `runDecodeLine_iff`, `runDecodeLine_sound`, `runEncode_iff`, `runEncode_roundtrip`, `runNamesHex_iff`, `runNamesHex_sound`, `processDecodeStdinLine_iff`, `processDecodeStdinLine_sound`, `processNamesStdinLine_err_iff`, `processNamesStdinLine_last` |
 
 ### Tested, not formally verified
 
-- **`Main.lean` I/O wrapper**: argument dispatch (`--help`, `decode`, `names`, `--stdin`), stdin line reading/trimming, `IO.println` output, and process exit codes (`0` vs `1`) are verified by CLI integration tests (`tests/diff_name.py`, `tests/diff_message.py`), not Lean proofs (because `decodeStdinLoop` and `namesStdinLoop` are `partial` I/O loops).
-- **Performance and memory/stack behavior**: tail-call compilation (`goto _start` loops in generated C IR), `65 KB` / `5,401`-RR throughput, `8,000`-hop cross-RR cache behavior, and `13,000`-question traversal are checked empirically in `Tests.lean` and `tests/diff_message.py`.
-- **`Cli.processDecodeStdinLine` string splitting**: line splitting on `" "` is covered by unit tests (`Tests.lean`) and stdin differential tests (`tests/diff_name.py`).
+- **`Main.lean` I/O wrapper**: argument dispatch (`--help`, `decode`, `names`, `--stdin`), stdin line reading, `IO.println` output, and process exit codes (`0` vs `1`) are verified by CLI integration tests (`tests/diff_name.py`, `tests/diff_message.py`), not Lean proofs (because `decodeStdinLoop` and `namesStdinLoop` are `partial` I/O loops).
+- **Performance and memory/stack behavior**: tail-call compilation (`goto _start` loops in generated C IR, including `encodeLabelsAux` and `readBytesAux`), `65 KB` / `5,401`-RR throughput, `8,000`-hop cross-RR cache behavior, and `13,000`-question traversal are checked empirically in `Tests.lean` and `tests/diff_message.py`.
+- **`Name.ofText?` completeness on non-canonical escapes**: left-inverse on `toText` (`ofText?_toText`) and soundness (`ofText?_valid`) are proved; completeness for arbitrary redundant escapes (e.g., `\a.`) and general CRLF stripping (`stripLineEnding` on `\r\n` strings) are verified by tests.
 
 ### Trusted base
 

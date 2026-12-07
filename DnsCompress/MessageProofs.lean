@@ -1070,7 +1070,7 @@ private theorem readBytes_prefix_agree (b1 b2 : ByteArray) (p k : Nat) (ls : Lis
   | zero => intro h; exact h
   | succ k ih =>
     intro h
-    simp only [readBytes, bind, Option.bind] at h ⊢
+    simp only [readBytes_succ, bind, Option.bind] at h ⊢
     cases hb : byteAt b1 p with
     | none => simp [hb] at h
     | some x =>

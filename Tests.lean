@@ -202,7 +202,7 @@ def main : IO UInt32 := do
      | some [ (.qd, q, 1, 1), (.an, a, 1, 1) ] => q == max127 && a == max127
      | _ => false)
 
-  -- Build an 18-hop pointer chain inside a DNS message header + answer
+  -- 18-hop pointer chain for decodeName
   let chainBody : Array UInt8 :=
     #[0x01, 0x7A, 0x00] ++
     ((List.range 18).foldl (fun (acc : Array UInt8) i =>
@@ -210,8 +210,7 @@ def main : IO UInt32 := do
       acc ++ #[UInt8.ofNat (0xC0 + prevTarget / 256), UInt8.ofNat (prevTarget % 256)]) #[])
   let lastHopOff := 15 + 17 * 2
   let chainHdr : Array UInt8 := #[0x00, 0x01, 0x00, 0x00, 0, 1, 0, 0, 0, 0, 0, 0]
-  -- Pad between offset 15 and lastHopOff as dummy questions? Wait: simpler to put chainMsg in decodeName
-  -- AND construct a valid 2-question + answer message ending at an 18-hop chain!
+  -- Message with 1 question and 19 answer RRs forming a 19-hop owner-name pointer chain
   let chainQ1 : Array UInt8 := #[0x01, 0x7A, 0x00, 0, 1, 0, 1] -- ends at 12 + 7 = 19
   let chainBodyMsg :=
     ((chainHdr.set! 5 1).set! 7 19) ++
@@ -251,11 +250,30 @@ def main : IO UInt32 := do
      (Cli.runEncode "www.example.com" |>.isNone) &&
      Cli.runDecodeLine "0" "03777777076578616d706c6503636f6d00" == some "OK 17 www.example.com." &&
      (Cli.runDecodeLine "1_0" "00" |>.isNone) &&
+     Cli.stripLineEnding "0 00\n" == "0 00" &&
+     Cli.stripLineEnding "0 00\r\n" == "0 00" &&
+     Cli.stripLineEnding " 0 00 \r\n" == " 0 00 " &&
+     Cli.stripLineEnding "\r\n" == "" &&
      Cli.processDecodeStdinLine "0 00" == "OK 1 ." &&
+     Cli.processDecodeStdinLine " 0 00 " == "ERR" &&
+     Cli.processDecodeStdinLine "" == "ERR" &&
      Cli.processDecodeStdinLine "0 00 extra" == "ERR" &&
      Cli.processNamesStdinLine (Cli.toHex emptyMsg.toList) == ["---"] &&
+     Cli.processNamesStdinLine (" " ++ Cli.toHex emptyMsg.toList) == ["ERR", "---"] &&
+     Cli.processNamesStdinLine "" == ["ERR", "---"] &&
      Cli.processNamesStdinLine "badhex" == ["ERR", "---"])
 
+  -- Tail-recursive stack safety of readBytes and encodeLabels on large direct calls
+  let bigBytes := ByteArray.mk (Array.replicate 20000 (0x41 : UInt8))
+  let bigLabels : DomainName := List.replicate 20000 [0x41]
+  let r30 ← check "tail_rec_readBytes_and_encodeLabels"
+    ((match readBytes bigBytes 0 20000 with
+      | some bs => bs.length == 20000
+      | none => false) &&
+     (match encodeLabels bigLabels with
+      | some bs => bs.length == 40000
+      | none => false))
+
   let all := [r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11, r12, r13, r14, r15, r15b, r15c, r15d,
-              r16, r17, r18, r19, r20, r21, r22, r23, r24, r25, r26, r27, r28, r29]
+              r16, r17, r18, r19, r20, r21, r22, r23, r24, r25, r26, r27, r28, r29, r30]
   if all.all id then pure 0 else pure 1

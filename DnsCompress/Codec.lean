@@ -5,12 +5,48 @@ namespace DnsCompress
 def encodeLabel (l : Label) : Option (List UInt8) :=
   if 0 < l.length && l.length ≤ 63 then some (UInt8.ofNat l.length :: l) else none
 
-def encodeLabels : DomainName → Option (List UInt8)
-  | [] => some []
+private def encodeLabelsAux (acc : List UInt8) : DomainName → Option (List UInt8)
+  | [] => some acc.reverse
   | l :: rest => do
     let enc ← encodeLabel l
-    let restEnc ← encodeLabels rest
-    pure (enc ++ restEnc)
+    encodeLabelsAux (enc.reverseAux acc) rest
+
+private theorem encodeLabelsAux_eq (acc : List UInt8) (ls : DomainName) :
+    encodeLabelsAux acc ls = (encodeLabelsAux [] ls).map (acc.reverse ++ ·) := by
+  induction ls generalizing acc with
+  | nil => simp [encodeLabelsAux]
+  | cons l rest ih =>
+    simp only [encodeLabelsAux, bind, Option.bind]
+    cases encodeLabel l with
+    | none => rfl
+    | some enc =>
+      simp only
+      rw [ih (enc.reverseAux acc), ih (enc.reverseAux [])]
+      cases encodeLabelsAux [] rest with
+      | none => rfl
+      | some res => simp [List.reverseAux_eq, List.append_assoc]
+
+def encodeLabels (n : DomainName) : Option (List UInt8) :=
+  encodeLabelsAux [] n
+
+theorem encodeLabels_nil : encodeLabels [] = some [] := rfl
+
+theorem encodeLabels_cons (l : Label) (rest : DomainName) :
+    encodeLabels (l :: rest) = (do
+      let enc ← encodeLabel l
+      let restEnc ← encodeLabels rest
+      pure (enc ++ restEnc)) := by
+  conv => lhs; unfold encodeLabels encodeLabelsAux
+  simp only [bind, Option.bind]
+  cases encodeLabel l with
+  | none => rfl
+  | some enc =>
+    simp only
+    rw [encodeLabelsAux_eq (enc.reverseAux []) rest]
+    change Option.map (fun x => (enc.reverseAux []).reverse ++ x) (encodeLabels rest) = _
+    cases encodeLabels rest with
+    | none => rfl
+    | some res => simp [List.reverseAux_eq]
 
 def encodeName (n : DomainName) : Option (List UInt8) :=
   if wireLen n ≤ 255 then
@@ -21,12 +57,49 @@ def encodeName (n : DomainName) : Option (List UInt8) :=
 
 def byteAt (buf : ByteArray) (i : Nat) : Option UInt8 := buf[i]?
 
-def readBytes (buf : ByteArray) (p : Nat) : Nat → Option (List UInt8)
-  | 0 => some []
+private def readBytesAux (buf : ByteArray) (p : Nat) (acc : List UInt8) :
+    Nat → Option (List UInt8)
+  | 0 => some acc.reverse
   | k + 1 => do
     let b ← byteAt buf p
-    let rest ← readBytes buf (p + 1) k
-    pure (b :: rest)
+    readBytesAux buf (p + 1) (b :: acc) k
+
+private theorem readBytesAux_eq (buf : ByteArray) (p : Nat) (acc : List UInt8) (k : Nat) :
+    readBytesAux buf p acc k = (readBytesAux buf p [] k).map (acc.reverse ++ ·) := by
+  induction k generalizing p acc with
+  | zero => simp [readBytesAux]
+  | succ k ih =>
+    simp only [readBytesAux, bind, Option.bind]
+    cases byteAt buf p with
+    | none => rfl
+    | some b =>
+      simp only
+      rw [ih (p + 1) (b :: acc), ih (p + 1) [b]]
+      cases readBytesAux buf (p + 1) [] k with
+      | none => rfl
+      | some rest => simp [List.append_assoc]
+
+def readBytes (buf : ByteArray) (p k : Nat) : Option (List UInt8) :=
+  readBytesAux buf p [] k
+
+theorem readBytes_zero (buf : ByteArray) (p : Nat) : readBytes buf p 0 = some [] := rfl
+
+theorem readBytes_succ (buf : ByteArray) (p k : Nat) :
+    readBytes buf p (k + 1) = (do
+      let b ← byteAt buf p
+      let rest ← readBytes buf (p + 1) k
+      pure (b :: rest)) := by
+  conv => lhs; unfold readBytes readBytesAux
+  simp only [bind, Option.bind]
+  cases byteAt buf p with
+  | none => rfl
+  | some b =>
+    simp only
+    rw [readBytesAux_eq buf (p + 1) [b] k]
+    change Option.map (fun x => [b].reverse ++ x) (readBytes buf (p + 1) k) = _
+    cases readBytes buf (p + 1) k with
+    | none => rfl
+    | some rest => simp
 
 -- Pointer targets must be strictly less than `start`, the start of the current
 -- label run, and any target label run must stay strictly below `limit` (which is
