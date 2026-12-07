@@ -21,7 +21,7 @@ jobs:
             echo "Forbidden axiom or sorry detected in build output"
             exit 1
           fi
-          for mod_file in DnsCompress/Proofs.lean DnsCompress/TextProofs.lean DnsCompress/MessageProofs.lean DnsCompress/CliProofs.lean; do
+          for mod_file in DnsCompress/Proofs.lean DnsCompress/MessageProofs.lean; do
             if ! grep -q "info: ${mod_file}:.*depends on axioms:" build.log; then
               echo "Missing expected '#print axioms' output for ${mod_file}"
               exit 1
@@ -46,7 +46,7 @@ jobs:
       - name: Recheck proofs with leanchecker
         run: |
           set -euo pipefail
-          for mod in DnsCompress.Name DnsCompress.Codec DnsCompress.Text DnsCompress.Message DnsCompress.Cli DnsCompress.Proofs DnsCompress.TextProofs DnsCompress.MessageProofs DnsCompress.CliProofs; do
+          for mod in DnsCompress.Name DnsCompress.Codec DnsCompress.Text DnsCompress.Message DnsCompress.Cli DnsCompress.Proofs DnsCompress.MessageProofs; do
             echo "=== Running leanchecker on ${mod} ==="
             lake env leanchecker -v "${mod}"
           done

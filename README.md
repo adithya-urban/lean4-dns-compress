@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/adithya-urban/lean4-dns-compress/actions/workflows/ci.yml/badge.svg)](https://github.com/adithya-urban/lean4-dns-compress/actions/workflows/ci.yml)
 
-`lean4-dns-compress` is a DNS domain-name codec, presentation-text parser/formatter, and DNS message owner-name walker written in core Lean 4 (zero external Lean package dependencies). Formal proofs cover the wire codec, pointer-cached decoder equivalence, presentation text round-trip, message section framing/traversal, and pure CLI parsing/formatting logic using only Lean's standard axioms (`propext`, `Classical.choice`, `Quot.sound`).
+`lean4-dns-compress` is a DNS domain-name codec, presentation-text parser/formatter, and DNS message owner-name walker written in core Lean 4 (zero external Lean package dependencies). Formal proofs cover the wire codec (`DnsCompress/Proofs.lean`) and, as a supporting result, the pointer-cached message walker (`DnsCompress/MessageProofs.lean`) using only Lean's standard axioms (`propext`, `Classical.choice`, `Quot.sound`). Presentation text (`Text.lean`), pure CLI formatting/parsing (`Cli.lean`), and the CLI I/O entrypoint (`Main.lean`) are tested, not proved.
 
 ## Supported functionality
 
@@ -77,23 +77,30 @@ an www.example.com. 1 1
 
 ### Formally verified (Lean 4 kernel + `leanchecker`, standard axioms only)
 
-| Module | Key properties proved | Main theorems |
+| Scope | Key properties proved | Main theorems |
 | --- | --- | --- |
-| Wire core (`DnsCompress/Proofs.lean`) | Bounds safety (`byteAt_lt`, `decode_oob`, `decode_off_lt_end`, `decode_end_le`), output `Valid` invariant, encode soundness/completeness/injectivity, uncompressed round-trip, pointer expansion, exact `↔ Decodes` spec including `0x40..0xBF` rejection | `decodeName_iff_Decodes`, `roundtrip`, `encodeName_isSome_iff_Valid`, `encodeName_injective`, `decode_none_of_reserved`, `decode_off_lt_end` |
-| Presentation text (`DnsCompress/TextProofs.lean`) | Parsed names satisfy `Valid`, round-trip `ofText? (toText n) = some n` on `Valid n`, `toText` injectivity on `Valid`, text-to-wire-to-text consistency, safe `utf8ByteSize` guard | `Name.ofText?_valid`, `Name.ofText?_toText`, `Name.toText_injective_on_Valid`, `Name.encodeName_ofText?`, `Name.ofText?_toText_decode` |
-| Message & cache (`DnsCompress/MessageProofs.lean`) | Pointer-cached decoder soundness/completeness (`decodeNameCached` = `decodeName`), exact `parseMessage ↔ ValidMessage` equivalence over header/sections/questions/RRs, all returned names `Valid`, `rtype`/`rclass < 65536`, header/truncation/trailing-byte rejection | `decodeNameCached_sound_complete`, `parseMessage_iff_ValidMessage`, `parseMessage_valid_names`, `parseMessage_rtypes_rclasses_lt`, `parseMessage_header_too_short`, `parseMessage_trailing_bytes`, `parseMessage_truncated` |
-| Pure CLI logic (`DnsCompress/CliProofs.lean`) | Hex nibble & byte round-trip (lowercase and uppercase `A..F`), hex completeness/length/odd-length rejection, exact decimal digit characterization (rejecting empty/sign/underscore), `↔` and soundness specs for `runDecodeLine`, `runEncode`, `runNamesHex`, `processDecodeStdinLine`, and `processNamesStdinLine` (`"---"` / `"ERR"` framing) | `parseHex_toHex`, `parseHex_toHexUpper`, `parseHex_isSome_iff`, `parseHex_odd_length`, `parseDecNat?_some_iff`, `runDecodeLine_iff`, `runDecodeLine_sound`, `runEncode_iff`, `runEncode_roundtrip`, `runNamesHex_iff`, `runNamesHex_sound`, `processDecodeStdinLine_iff`, `processDecodeStdinLine_sound`, `processNamesStdinLine_err_iff`, `processNamesStdinLine_last` |
+| Wire core (`DnsCompress/Proofs.lean`) | Termination (`go`), bounds safety (`byteAt_lt`, `decode_oob`, `decode_off_lt_end`, `decode_end_le`), output `Valid` invariant (`decode_valid`), encode soundness/completeness/injectivity, uncompressed round-trip, pointer expansion, exact `decodeName ↔ Decodes` equivalence including `0x40..0xBF` rejection | `decodeName_iff_Decodes`, `roundtrip`, `pointer_expand`, `encodeName_isSome_iff_Valid`, `encodeName_injective`, `decode_none_of_reserved`, `decode_off_lt_end`, `decode_end_le` |
+| Supporting: Message & cache (`DnsCompress/MessageProofs.lean`) | Pointer-cached decoder equivalence (`decodeNameCached` = `decodeName`), exact `parseMessage ↔ ValidMessage` equivalence over header/sections/questions/RRs, all returned names `Valid`, `rtype`/`rclass < 65536`, header/truncation/trailing-byte rejection | `decodeNameCached_sound_complete`, `parseMessage_iff_ValidMessage`, `parseMessage_valid_names`, `parseMessage_rtypes_rclasses_lt`, `parseMessage_header_too_short`, `parseMessage_trailing_bytes`, `parseMessage_truncated` |
 
 ### Tested, not formally verified
 
-- **`Main.lean` I/O wrapper**: argument dispatch (`--help`, `decode`, `names`, `--stdin`), stdin line reading, `IO.println` output, and process exit codes (`0` vs `1`) are verified by CLI integration tests (`tests/diff_name.py`, `tests/diff_message.py`), not Lean proofs (because `decodeStdinLoop` and `namesStdinLoop` are `partial` I/O loops).
-- **Performance and memory/stack behavior**: tail-call compilation (`goto _start` loops in generated C IR, including `encodeLabelsAux` and `readBytesAux`), `65 KB` / `5,401`-RR throughput, `8,000`-hop cross-RR cache behavior, and `13,000`-question traversal are checked empirically in `Tests.lean` and `tests/diff_message.py`.
-- **`Name.ofText?` completeness on non-canonical escapes**: left-inverse on `toText` (`ofText?_toText`) and soundness (`ofText?_valid`) are proved; completeness for arbitrary redundant escapes (e.g., `\a.`) and general CRLF stripping (`stripLineEnding` on `\r\n` strings) are verified by tests.
+- **`Text.lean` (`Name.toText`, `Name.ofText?`):** Validated by `Tests.lean` (`text_roundtrip_special`, `text_rejects_relative`, `text_non_ascii_and_oversized_rejected`) and `tests/diff_name.py` (`328` `ofText?` cases and `257` `toText` cases against `dnspython`).
+- **`Cli.lean` (pure hex, decimal, line-ending, and command formatting):** Validated by `Tests.lean` (`cli_dec_and_hex_edge_cases`, `cli_pure_commands`) and `tests/diff_name.py` / `tests/diff_message.py`.
+- **`Main.lean` I/O wrapper (`partial` stdin loops, exit codes, stdout/stderr):** Validated by `tests/diff_name.py` and `tests/diff_message.py`.
+- **Performance and stack safety:** Tail-call compilation (`encodeLabelsAux`, `readBytesAux`, `walkQuestionsAux`, `walkRRsAux`), `65 KB` / `5,401`-RR throughput, `8,000`-hop cache behavior, and `13,000`-question traversal checked in `Tests.lean` and `tests/diff_message.py`.
+
+### Not covered
+
+- Compressing wire encoder (`encodeName` emits uncompressed bytes only).
+- Names embedded inside RR RDATA or RRTYPE-specific RDATA syntax validation.
+- EDNS0 / OPT semantics (treated as ordinary AR RRs) and extended label types (`0x40..0xBF` rejected).
+- Case-insensitive DNS comparison and IDNA / non-ASCII presentation text.
+- Structured error diagnostics (invalid inputs return `none` / `ERR`).
 
 ### Trusted base
 
 - Lean 4 (`v4.36.0`) kernel, compiler, C code generator, and runtime.
-- `Std.Data.HashMap` runtime behavior (note: `CacheValid` treats any lookup result conservatively and does not rely on hash-map completeness axioms to prove `decodeNameCached_sound_complete` soundness or completeness, though runtime lookup performance depends on `Std.Data.HashMap`).
+- `Std.Data.HashMap` runtime behavior (`CacheValid` treats any lookup result conservatively and does not rely on hash-map completeness axioms to prove `decodeNameCached_sound_complete`, though runtime lookup performance depends on `Std.Data.HashMap`).
 - Fidelity of the formal predicates (`Valid`, `Decodes`, `ValidMessage`) to RFC 1035 semantics.
 
 ## Known compatibility differences vs `dnspython`
@@ -111,7 +118,7 @@ an www.example.com. 1 1
 
 ## Authorship and AI assistance
 
-Parts of this repository—including Lean code, proof scaffolding, test suites, and audit remediation—were developed with AI coding-assistant assistance. All formal claims are backed by the Lean 4 kernel (`v4.36.0`) and `lake env leanchecker` across every proof module (`Proofs`, `TextProofs`, `MessageProofs`, `CliProofs`, and `DnsCompress`), and runtime/CLI/compatibility behavior is checked by `Tests.lean` and the `dnspython` differential test suites.
+Parts of this repository—including Lean code, proof scaffolding, test suites, and audit remediation—were developed with AI coding-assistant assistance. All formal claims are backed by the Lean 4 kernel (`v4.36.0`) and `lake env leanchecker` across `Proofs`, `MessageProofs`, and `DnsCompress`, and runtime/CLI/text/compatibility behavior is checked by `Tests.lean` and the `dnspython` differential test suites.
 
 ## Related work
 

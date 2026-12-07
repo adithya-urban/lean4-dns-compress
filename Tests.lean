@@ -249,6 +249,7 @@ def main : IO UInt32 := do
     (Cli.runEncode "www.example.com." == some "03777777076578616d706c6503636f6d00" &&
      (Cli.runEncode "www.example.com" |>.isNone) &&
      Cli.runDecodeLine "0" "03777777076578616d706c6503636f6d00" == some "OK 17 www.example.com." &&
+     Cli.runDecodeLine "3" "016100026263c000" == some "OK 5 bc.a." &&
      (Cli.runDecodeLine "1_0" "00" |>.isNone) &&
      Cli.stripLineEnding "0 00\n" == "0 00" &&
      Cli.stripLineEnding "0 00\r\n" == "0 00" &&
