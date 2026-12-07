@@ -49,12 +49,14 @@ jobs:
         run: |
           set -euo pipefail
           echo "ulimit -s = $(ulimit -s), nproc = $(nproc)"
-          for mod in DnsCompress.Name DnsCompress.Codec DnsCompress.Text DnsCompress.Message DnsCompress.Cli DnsCompress.Proofs DnsCompress.TextProofs DnsCompress.MessageProofs DnsCompress.CliProofs; do
+          free -m
+          for mod in DnsCompress.Proofs DnsCompress.TextProofs DnsCompress.MessageProofs DnsCompress.CliProofs; do
             echo "=== Running leanchecker on ${mod} ==="
             lake env leanchecker -v "${mod}"
           done
-          echo "=== Running leanchecker on DnsCompress (taskset -c 0) ==="
-          taskset -c 0 lake env leanchecker -v DnsCompress
+          echo "=== Running leanchecker on DnsCompress with ulimit -s unlimited ==="
+          ulimit -s unlimited
+          stdbuf -oL -eL /usr/bin/time -v lake env leanchecker -v DnsCompress
       - name: Run Lean unit tests
         run: lake exe dnscompress-tests
       - uses: actions/setup-python@v5
