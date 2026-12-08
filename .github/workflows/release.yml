@@ -1,0 +1,71 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            asset_prefix: linux-x86_64
+          - os: macos-latest
+            asset_prefix: macos-arm64
+          - os: windows-latest
+            asset_prefix: windows-x86_64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: leanprover/lean-action@v1.7.1
+        with:
+          build: "false"
+      - name: Build and run Lean tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          lake clean
+          lake build
+          lake exe dnscompress-tests
+      - name: Package binary (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          tar -czf "dist/dnscompress-${GITHUB_REF_NAME}-${{ matrix.asset_prefix }}.tar.gz" -C .lake/build/bin dnscompress
+      - name: Package binary (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Compress-Archive -Path ".lake/build/bin/dnscompress.exe" -DestinationPath "dist/dnscompress-$env:GITHUB_REF_NAME-${{ matrix.asset_prefix }}.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.asset_prefix }}
+          path: dist/*
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Generate SHA256 checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum dnscompress-* > SHA256SUMS.txt
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true

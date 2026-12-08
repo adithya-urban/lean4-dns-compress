@@ -2,7 +2,37 @@
 
 [![CI](https://github.com/adithya-urban/lean4-dns-compress/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/adithya-urban/lean4-dns-compress/actions/workflows/ci.yml?query=branch%3Amain)
 
-`lean4-dns-compress` is a DNS wire-format domain-name codec, presentation-text converter, and message owner-name walker written in core Lean 4 with zero external Lean packages. Its wire codec is proved terminating, bounds-safe, and equivalent to a declarative decoding specification using only Lean's standard axioms (`propext`, `Classical.choice`, `Quot.sound`). Supporting proofs cover the pointer-cached message walker, while presentation-text conversion, CLI formatting, and process I/O are checked by unit and `dnspython` differential tests.
+`lean4-dns-compress` is a DNS wire-format domain-name codec, presentation-text converter, and message owner-name walker written in core Lean 4 with zero external Lean packages.
+
+## Proved vs. Trusted
+
+| Component | Guarantee | Mechanism & Scope |
+| :--- | :--- | :--- |
+| Wire codec (`Codec.lean`, `Proofs.lean`) | **Formally proved** | Terminating (`(start, buf.size - p)`), bounds-safe, `Valid` (`1..63`-byte labels, `<= 255` wire bytes), uncompressed `roundtrip`, `pointer_expand`, and `decodeName ↔ Decodes` (rejecting `0x40..0xBF`), checked via `Audit.lean` + `leanchecker --fresh` (standard axioms `propext`, `Classical.choice`, `Quot.sound` only). |
+| Message & pointer cache (`Message.lean`, `MessageProofs.lean`) | **Formally proved** | `decodeNameCached` matches `decodeName` (`CacheValid`); `parseMessage ↔ ValidMessage` rejects `<12`-byte headers, truncations, and trailing bytes (`rdlength <= buf.size`, owner names only). |
+| Text & CLI (`Text.lean`, `Cli.lean`, `Main.lean`) | **Tested only** | `Name.toText` / `Name.ofText?`, hex/decimal parsing, `--stdin` framing, exit codes, and `partial` EOF loops checked by `Tests.lean` (`33` checks) and `dnspython` differential suites (`5,560` names, `50` valid + `2,384` malformed messages). |
+| Trusted / Out of scope | **Assumed or excluded** | Lean `v4.36.0` kernel, C codegen, and runtime; `Std.Data.HashMap` runtime lookup performance; no compressing encoder, no RDATA-embedded name decoding, and no IDNA/UTF-8 text parsing. |
+
+## 15-second demo (no Lean install required)
+
+Download a pre-built binary from [GitHub Releases](https://github.com/adithya-urban/lean4-dns-compress/releases/latest) (`linux-x86_64`, `macos-arm64`, or `windows-x86_64`), or build with `lake build`, then pipe a live DNS query to `1.1.1.1` straight into `dnscompress names --stdin` (uses Python stdlib only):
+
+```sh
+# Linux / macOS
+python3 -c "import socket; s=socket.socket(2,2); s.sendto(bytes.fromhex('12340100000100000000000003777777076578616d706c6503636f6d0000010001'),('1.1.1.1',53)); print(s.recv(4096).hex())" | ./dnscompress names --stdin
+```
+
+```powershell
+# Windows PowerShell 5.1
+py -c "import socket; s=socket.socket(2,2); s.sendto(bytes.fromhex('12340100000100000000000003777777076578616d706c6503636f6d0000010001'),('1.1.1.1',53)); print(s.recv(4096).hex())" | .\dnscompress.exe names --stdin
+```
+
+```text
+qd www.example.com. 1 1
+an www.example.com. 1 1
+an www.example.com. 1 1
+---
+```
 
 ## How to build and run
 
@@ -93,7 +123,9 @@ Supporting message and cache proofs (`DnsCompress/MessageProofs.lean`):
 
 ## AI-assistance disclosure
 
-This repository was implemented and proved with AI coding-assistant generation under the owner's architectural direction, scope constraints, and multi-round adversarial verification (differential fuzzing against `dnspython` and independent kernel re-checks). All formal claims are backed by the Lean 4 kernel (`v4.36.0`), `Audit.lean`, and `lake env leanchecker` across `Proofs`, `MessageProofs`, and `DnsCompress`, and runtime/CLI/text behavior is checked by `Tests.lean` and the `dnspython` differential test suites.
+## AI-assistance disclosure
+
+Implemented and proved with AI coding-assistant generation under the owner's architectural direction, constraints, and multi-round adversarial verification (`dnspython` differential fuzzing and `leanchecker` re-checks). All formal guarantees are checked by the Lean 4 kernel (`v4.36.0`) and `Audit.lean` (`propext`, `Classical.choice`, `Quot.sound` only).
 
 ## Reporting issues
 
